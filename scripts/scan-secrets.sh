@@ -26,6 +26,13 @@ ALLOW_RE='\$\{\{|GITHUB_TOKEN|your_|example\.(com|org)|CHANGEME|placeholder|REDA
 # 仅在带显式 scheme 时放行；裸 IP 仍然命中，避免顺带放过订阅服务器地址。
 DNS_RESOLVER_ALLOW_RE='(tls|https|quic|h3)://(1\.1\.1\.1|1\.0\.0\.1|8\.8\.8\.8|8\.8\.4\.4|9\.9\.9\.9|149\.112\.112\.112|223\.5\.5\.5|223\.6\.6\.6|119\.29\.29\.29|114\.114\.114\.114)([^0-9.]|$)'
 
+# 源码里确实以裸 IP 出现的公开 DNS/ECS 默认地址（精确匹配，仅解除公网 IPv4 规则）：
+#   114DNS: 114.114.114.114 / 114.114.115.115
+#   DNSPod: 119.29.29.29；阿里 DNS: 223.5.5.5 / 223.6.6.6
+#   mosdns 默认公共 ECS: 110.34.181.1
+# 同一行里的其他公网 IP 或凭据仍会分别命中，不放宽任何其他规则。
+PUBLIC_DNS_IP_ALLOW_RE='^(114[.]114[.]114[.]114|114[.]114[.]115[.]115|119[.]29[.]29[.]29|223[.]5[.]5[.]5|223[.]6[.]6[.]6|110[.]34[.]181[.]1)$'
+
 # 逐行例外：源码里必须以裸 IP 出现的国内公共递归（阿里/腾讯/114 那几组）没法靠
 # scheme 放行，又确实不是凭据。这类行在行尾加 `# yunwrt-scan: allow-public-ip` 显式豁免。
 # 注意它只解除「公网 IPv4 / IPv6」两条规则的命中；凭据赋值、私钥、订阅链接、UUID
@@ -68,7 +75,7 @@ judge_file() {
 	fi
 
 	# 公网 IPv4：八位组必须 ≤255（排除 6.12.94.2023 这类版本号），且非私有/保留/文档段
-	awk '
+	awk -v allow_ip="${PUBLIC_DNS_IP_ALLOW_RE}" '
 	function is_priv(ip) {
 		return ip ~ /^(0\.0\.0\.0|127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|255\.255\.|22[4-9]\.|2[3-5][0-9]\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.)/
 	}
@@ -82,7 +89,7 @@ judge_file() {
 		bad = 0; s = t
 		while (match(s, /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/)) {
 			ip = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
-			if (octets_ok(ip) && !is_priv(ip)) { bad = 1 }
+			if (octets_ok(ip) && !is_priv(ip) && ip !~ allow_ip) { bad = 1 }
 		}
 		if (bad) print
 	}' "${lines}" | grep -vE -- "${ALLOW_RE}" | grep -vE -- "${DNS_RESOLVER_ALLOW_RE}" |
@@ -214,6 +221,36 @@ self_test() {
 		return 1
 	fi
 	echo "ok  self-test: no-ip 模式跳过公网 IP，凭据仍然命中"
+
+	# 6) 精确公开 DNS 裸 IP 白名单：仅放行清单内地址，同行其他公网 IP/凭据仍红
+	printf 'a:1\tns 119.29.29.29 223.5.5.5\nb:1\tns 114.114.114.114 114.114.115.115\nc:1\tns 110.34.181.1\n' >"${tmp}/lines"
+	: >"${HITS}"
+	judge_file "${tmp}/lines"
+	if [ -s "${HITS}" ]; then
+		echo "FAIL self-test: 公开 DNS 白名单地址被误报" >&2
+		cat "${HITS}" >&2
+		rm -rf "${tmp}"
+		return 1
+	fi
+	printf 'a:1\tns 119.29.29.29 %s\n' "${ip4}" >"${tmp}/lines"
+	: >"${HITS}"
+	judge_file "${tmp}/lines"
+	if ! grep -qF "${ip4}" "${HITS}"; then
+		echo "FAIL self-test: 公开 DNS 同行夹带其他公网 IP 未命中" >&2
+		cat "${HITS}" >&2
+		rm -rf "${tmp}"
+		return 1
+	fi
+	printf 'a:1\tns 119.29.29.29 token = "%s"\n' "${gh_sample}" >"${tmp}/lines"
+	: >"${HITS}"
+	judge_file "${tmp}/lines"
+	if ! grep -qF "${gh_sample}" "${HITS}"; then
+		echo "FAIL self-test: 公开 DNS 同行凭据未命中" >&2
+		cat "${HITS}" >&2
+		rm -rf "${tmp}"
+		return 1
+	fi
+	echo "ok  self-test: 精确公开 DNS 白名单只放行清单 IP，同行其他 IP/凭据仍命中"
 	rm -rf "${tmp}"
 }
 
