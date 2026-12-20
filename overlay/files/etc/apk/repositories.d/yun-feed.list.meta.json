@@ -4,6 +4,6 @@
   "asserts": [
     "attach yun-openwrt-packages feed"
   ],
-  "reason": "接入自有 feed（upnp-nat-relay / nginx-manager / cloudflare-ip，后续含 OpenClash）",
+  "reason": "接入自有 feed（25.12.7 内核包 + 25.12.6 既有包）",
   "owner": "yunwrt"
 }

@@ -76,16 +76,40 @@ jobs:
             build-log/*.json
           if-no-files-found: error
 
-      - name: 生成校验和
+      - name: 生成校验和与 Release 正文
         if: env.FEED_READY != 'false'
         run: |
           set -euo pipefail
-          ver="$(jq -r '.openwrt_version' "$(ls -1 build-log/*.json | tail -1)")"
+          log="$(ls -1 build-log/*.json | tail -1)"
+          ver="$(jq -r '.openwrt_version' "${log}")"
+          kernel="$(jq -r '.kernel_version // "unknown"' "${log}")"
+          yaof="$(jq -r '.yaof_commit // "unknown"' "${log}")"
           [ -n "${ver}" ] && [ "${ver}" != "null" ]
           echo "OPENWRT_VERSION=${ver}" >> "$GITHUB_ENV"
+          build_sha="${GITHUB_SHA:-$(git rev-parse HEAD)}"
+          server="${GITHUB_SERVER_URL:-https://github.com}"
+          repo="${GITHUB_REPOSITORY:-hello-yunshu/YunWrt}"
+          run_id="${GITHUB_RUN_ID:-local}"
+          body="${RUNNER_TEMP:-/tmp}/yunwrt-release-body.md"
           cd build/artifact
           sha256sum YunWrt-*.img.gz YunWrt-*.vhdx.gz > "YunWrt-${ver}.sha256sum"
           cat "YunWrt-${ver}.sha256sum"
+          {
+            echo "## YunWrt ${ver} (x86_64)"
+            echo
+            echo "- 构建 commit: [\`${build_sha}\`](${server}/${repo}/commit/${build_sha})"
+            echo "- 构建 run: [#${run_id}](${server}/${repo}/actions/runs/${run_id})"
+            echo "- 上游 YAOF commit: \`${yaof}\`"
+            echo "- OpenWrt 版本: \`${ver}\`"
+            echo "- 内核版本: \`${kernel}\`"
+            echo
+            echo "### 校验和（\`YunWrt-${ver}.sha256sum\`）"
+            echo
+            echo '```text'
+            cat "YunWrt-${ver}.sha256sum"
+            echo '```'
+          } > "${body}"
+          echo "RELEASE_BODY_FILE=${body}" >> "$GITHUB_ENV"
 
       # 规则对齐 SWrt：tag 为 <平台>-<上游版本>，Release 名带产品名，不是 prerelease。
       # 每次构建都发布，同一上游版本直接覆盖资产（先删旧资产再传，避免按日期累积）。
@@ -95,6 +119,7 @@ jobs:
         with:
           name: YunWrt-${{ env.OPENWRT_VERSION }}
           tag: X86-${{ env.OPENWRT_VERSION }}
+          bodyFile: ${{ env.RELEASE_BODY_FILE }}
           allowUpdates: true
           removeArtifacts: true
           replacesArtifacts: true
