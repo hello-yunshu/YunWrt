@@ -1,6 +1,12 @@
 # YunWrt
 
-个人自用的 x86_64 OpenWrt 镜像流水线，跟随 `QiuSimons/YAOF` 的 `25.12` 分支，只保留我自己在用的能力。
+个人自用的 x86_64 OpenWrt 镜像流水线，只保留我自己在用的能力。
+
+上游与自有边界按层区分：
+
+- **YAOF**：只提供版本解析（`25.12` 系列最新版）、`packages.common` / `packages.x86_64` 包清单、ImageBuilder 下载与组装编排；镜像在 `upstream/yaof/`，pin 在 `upstream/yaof.commit`，禁止手改。
+- **本仓自有部分**：包由 `yun-openwrt-packages` 的 `25.12.7` / `25.12.6` feed 提供且构建时优先；`overlay/`、`patches/`、feed 注入、门禁与 Release 流程都在本仓。
+- **OpenWrt-Add**：不再是运行时包来源，仅构建期由 YAOF 的脚本注入；同名包已被自有 feed 覆盖。
 
 **这是自用项目，不是产品**：不承诺兼容性，不接泛用需求，不做安全审计。可以自己改，但我不负责别人的机器。
 
@@ -14,7 +20,7 @@
 ./scripts/build.sh
 ```
 
-依次做接口检查、base 校验、包检查、组装、拉 ImageBuilder、调上游构建。缺包、上游 base 漂移、自有 feed 注入失败都直接失败，不降级。
+依次做接口检查、base 校验、包检查、组装、feed 就绪检查与预置 ImageBuilder（注入自有 feed）、调用 YAOF ImageBuilder 构建、门禁与产物整理。缺包、上游 base 漂移、自有 feed 注入失败都直接失败，不降级。
 
 产物在 `build/artifact/`：
 
@@ -43,12 +49,12 @@ gunzip -c YunWrt-x86-64-<...>-ext4-combined-efi.img.gz |
 
 ## 发版
 
-每次构建（定时、push、手动）都会发布，规则对齐 SWrt：tag 为 `X86-<上游版本>`，同一上游版本**直接覆盖**该 Release 的资产（先删旧资产再上传，不按日期累积）；只有上游版本变化才产生新 Release。同时保留 Actions artifact 供临时取用。
+每次构建（定时、push、手动）都会发布，规则对齐 SWrt：tag 为 `X86-<上游版本>`，同一上游版本**直接覆盖**该 Release 的资产（先删旧资产再上传，不按日期累积）；只有 OpenWrt 版本变化才产生新 Release。同时保留 Actions artifact 供临时取用。
 
 ## 目录
 
-- `upstream/yaof/` 上游纯净镜像，禁止手改
-- `overlay/` rootfs 覆盖层、追加包清单、feed 公钥
+- `upstream/yaof/` YAOF 纯净镜像，禁止手改；版本 pin 在 `upstream/yaof.commit`
+- `overlay/` rootfs 覆盖层、追加包清单、自有 feed 列表与公钥
 - `patches/` 必须改行为的运行时文件
 - `scripts/` 同步、检查、组装、构建、能力验收
 
