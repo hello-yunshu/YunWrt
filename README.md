@@ -2,11 +2,10 @@
 
 个人自用的 x86_64 OpenWrt 镜像流水线，只保留我自己在用的能力。
 
-上游与自有边界按层区分：
+上游与自有边界分两层：
 
 - **YAOF**：只提供版本解析（`25.12` 系列最新版）、`packages.common` / `packages.x86_64` 包清单、ImageBuilder 下载与组装编排；镜像在 `upstream/yaof/`，pin 在 `upstream/yaof.commit`，禁止手改。
 - **本仓自有部分**：包由 `yun-openwrt-packages` 的 `25.12.7` / `25.12.6` feed 提供且构建时优先；`overlay/`、`patches/`、feed 注入、门禁与 Release 流程都在本仓。
-- **OpenWrt-Add**：不再是运行时包来源，仅构建期由 YAOF 的脚本注入；同名包已被自有 feed 覆盖。
 
 **这是自用项目，不是产品**：不承诺兼容性，不接泛用需求，不做安全审计。可以自己改，但我不负责别人的机器。
 
