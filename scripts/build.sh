@@ -210,9 +210,10 @@ ${got}"
 	}
 	align_ib_grub "${ib_dir}"
 
-	feed="$(grep -v '^[[:space:]]*#' "${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
-		awk 'NF' | head -1)"
-	[ -n "${feed}" ] || die "yun-feed.list 里没有 feed 地址"
+	mapfile -t feeds < <(grep -v '^[[:space:]]*#' "${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
+		awk 'NF')
+	[ "${#feeds[@]}" -gt 0 ] || die "yun-feed.list 里没有 feed 地址"
+	feed="${feeds[0]}"
 
 	mkdir -p "${ib_dir}/keys"
 	shopt -s nullglob
@@ -220,11 +221,18 @@ ${got}"
 	[ "${#keyfiles[@]}" -gt 0 ] || die "overlay/keys 下没有公钥"
 	cp -f "${keyfiles[@]}" "${ib_dir}/keys/"
 
-	if ! grep -qxF "${feed}" "${ib_dir}/repositories"; then
-		{ printf '%s\n' "${feed}"; cat "${ib_dir}/repositories"; } > "${ib_dir}/repositories.new"
-		mv -f "${ib_dir}/repositories.new" "${ib_dir}/repositories"
-	fi
-	grep -qxF "${feed}" "${ib_dir}/repositories" || die "自有 feed 未写入 ImageBuilder repositories"
+	# 自有 feed 可能按版本分多条（例如 25.12.7 内核包 + 25.12.6 既有包）。
+	# 统一按清单顺序置顶，并清掉旧构建残留在其他位置的同名条目。
+	tmp_repos="${ib_dir}/repositories.yun"
+	: > "${tmp_repos}"
+	for f in "${feeds[@]}"; do
+		printf '%s\n' "${f}" >> "${tmp_repos}"
+	done
+	grep -vxF -f <(printf '%s\n' "${feeds[@]}") "${ib_dir}/repositories" >> "${tmp_repos}" || true
+	mv -f "${tmp_repos}" "${ib_dir}/repositories"
+	for f in "${feeds[@]}"; do
+		grep -qxF "${f}" "${ib_dir}/repositories" || die "自有 feed 未写入 ImageBuilder repositories：${f}"
+	done
 
 	# 上游 build/scripts/build.sh 随后会用 `sed -i "1i"` 把 OpenWrt-Add 插到
 	# repositories 第一行，把自有 feed 挤到第二位。mosdns 与 luci-app-mosdns 在
@@ -239,7 +247,7 @@ ${got}"
 	[ "$(head -n1 "${ib_dir}/repositories")" = "${feed}" ] ||
 		die "ImageBuilder repositories 首位不是自有 feed：$(head -n1 "${ib_dir}/repositories")"
 	echo "    version: ${VERSION_UP}"
-	echo "    feed: ${feed}"
+	echo "    feed: ${feeds[*]}"
 }
 prepare_imagebuilder
 
@@ -254,12 +262,16 @@ set -e
 # `grep -qxF` 幂等检查挡住它抢首位。上游若改了写法（无条件 sed 1i、或换成
 # 别的前置注入），这条就不再成立，自有 feed 会被挤到第二位，同版本号的
 # mosdns 就可能装成 OpenWrt-Add 的无补丁构建。这里按上游跑完后的实际文件复核。
-yun_feed_url="$(grep -v '^[[:space:]]*#' "${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
-	awk 'NF' | head -1)"
+mapfile -t yun_feed_urls < <(grep -v '^[[:space:]]*#' "${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
+	awk 'NF')
+[ "${#yun_feed_urls[@]}" -gt 0 ] || die "yun-feed.list 里没有 feed 地址"
 ib_repos="$(find "${ROOT_DIR}/build" -maxdepth 5 -path '*openwrt-imagebuilder-*/repositories' -type f | head -1)"
 [ -n "${ib_repos}" ] || die "找不到 ImageBuilder repositories，无法复核 feed 顺序"
-[ "$(head -n1 "${ib_repos}")" = "${yun_feed_url}" ] ||
-	die "ImageBuilder repositories 首位被改成 $(head -n1 "${ib_repos}")，应为 ${yun_feed_url}"
+[ "$(head -n1 "${ib_repos}")" = "${yun_feed_urls[0]}" ] ||
+	die "ImageBuilder repositories 首位被改成 $(head -n1 "${ib_repos}")，应为 ${yun_feed_urls[0]}"
+for f in "${yun_feed_urls[@]}"; do
+	grep -qxF "${f}" "${ib_repos}" || die "ImageBuilder repositories 缺少自有 feed：${f}"
+done
 echo "    feed 顺序复核通过：自有 feed 仍在首位"
 
 echo "==> 6/7 缺包检查（上游默认 WARNING 跳过，这里升级为硬失败）"
@@ -323,7 +335,6 @@ for f in "${ROOT_DIR}"/build/artifact/YAOF-*; do
 	[ -e "${f}" ] || continue
 	n="$(dirname "$f")/$(basename "$f" | sed 's/^YAOF-/YunWrt-/')"
 	mv -f "$f" "$n"
-	sha256 "$n" > "${n}.sha256"
 	echo "    $(basename "$n")"
 done
 
@@ -343,8 +354,14 @@ fi
 qemu-img convert -f raw -O vhdx -o subformat=dynamic "${raw}" "${vhdx}"
 rm -f "${raw}"
 gzip -9 -n "${vhdx}"
-sha256 "${vhdx}.gz" > "${vhdx}.gz.sha256"
 echo "    $(basename "${vhdx}.gz")"
+
+# 发布只附带一个合并校验文件；本地构建与流水线保持同一口径。
+(
+	cd "${ROOT_DIR}/build/artifact"
+	sha256 YunWrt-*.img.gz YunWrt-*.vhdx.gz > "YunWrt-${VERSION}.sha256sum"
+)
+echo "    YunWrt-${VERSION}.sha256sum"
 
 # 记录本次构建所用 feed 索引的指纹，供日后复现与溯源。
 # 原来指向 qiusimons.github.io/OpenWrt-Add —— 那正是 mosdns 装错版本的来源：

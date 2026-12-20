@@ -1,2 +1,3 @@
-# 自有 feed 按 OpenWrt 版本分目录（25.12.6 = 当前 release）；上游 release 变更时需同步此地址
+# 自有 feed 按 OpenWrt 版本分目录：25.12.7 提供 6.12.122 内核包，25.12.6 提供既有包
+https://hello-yunshu.github.io/yun-openwrt-packages/25.12.7/x86_64/packages.adb
 https://hello-yunshu.github.io/yun-openwrt-packages/25.12.6/x86_64/packages.adb
