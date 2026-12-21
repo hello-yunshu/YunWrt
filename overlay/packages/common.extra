@@ -29,6 +29,11 @@ luci-app-upnp-nat-relay
 # 与它 CONFLICTS，见 check-packages.sh 冻结线。rill-runtime 与 rill-runtime-manager
 # 是硬依赖，由 apk 从自有 feed 自动带入，不在此清单重复声明。
 luci-app-performance-manager-all
+# 对齐 PM 默认推荐方案：附带 tc、socket 统计和网络统计工具。
+# tc-tiny 自动依赖 kmod-sched-core；ss 自动依赖 kmod-netlink-diag。
+tc-tiny
+ss
+nstat
 # UPnP：对齐现网，只装自有 feed 的 upnp-nat-relay（客户端中继 + nft DNAT），
 # 不再装 miniupnpd 服务端；上游 luci-app-upnp 与 miniupnpd 见文件末尾负条目
 luci-theme-aurora
