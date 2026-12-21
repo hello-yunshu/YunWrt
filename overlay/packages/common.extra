@@ -30,8 +30,8 @@ luci-app-upnp-nat-relay
 # 是硬依赖，由 apk 从自有 feed 自动带入，不在此清单重复声明。
 luci-app-performance-manager-all
 # 对齐 PM 默认推荐方案：附带 tc、socket 统计和网络统计工具。
-# tc-tiny 自动依赖 kmod-sched-core；ss 自动依赖 kmod-netlink-diag。
-tc-tiny
+# appdpi 依赖 tc-full，与 tc-tiny 冲突。
+tc-full
 ss
 nstat
 # UPnP：对齐现网，只装自有 feed 的 upnp-nat-relay（客户端中继 + nft DNAT），

@@ -12,7 +12,7 @@ die() { printf 'FAIL %s\n' "$*" >&2; ERR=$((ERR + 1)); }
 # 旧拆分包名（performance-manager / luci-app-performance-manager /
 # performance-manager-rill / luci-i18n-performance-manager-zh-cn），它们与 all
 # 单包 CONFLICTS，进镜像会破坏安装。all 包名不在本正则内，不会被误拦。
-FORBIDDEN='3proxy|performance-manager|luci-app-performance-manager|performance-manager-rill|luci-i18n-performance-manager-zh-cn|rill-runtime-preview|dnsmasq_full_ipset|luci-app-wireguard|kmod-ipt-nat6'
+FORBIDDEN='tc-tiny|3proxy|performance-manager|luci-app-performance-manager|performance-manager-rill|luci-i18n-performance-manager-zh-cn|rill-runtime-preview|dnsmasq_full_ipset|luci-app-wireguard|kmod-ipt-nat6'
 
 mapfile_or_read() { cat "$@"; }
 
@@ -39,7 +39,7 @@ fi
 echo "==> 检查 profiles 里的包名与 overlay 不冲突"
 overlap="$(comm -12 \
 	<(printf '%s\n' "${pkgs}" | sort -u) \
-	<(cat "${ROOT_DIR}/upstream/yaof/profiles/packages.common" "${ROOT_DIR}/upstream/yaof/profiles/packages.x86_64" 2>/dev/null | sed 's/[[:space:]]*#.*//' | awk 'NF' | sort -u) 2>/dev/null)"
+	<(cat "${ROOT_DIR}/profiles/packages.common" "${ROOT_DIR}/profiles/packages.x86_64" 2>/dev/null | sed 's/[[:space:]]*#.*//' | awk 'NF' | sort -u) 2>/dev/null)"
 # 与上游重复无害（apk 会去重），只提示，避免上游新增同名包时误报
 [ -z "${overlap}" ] || echo "  note 与上游 profiles 重复（可清理）：$(echo ${overlap})"
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 由 upstream/yaof/ 重新生成 build/，再叠加 overlay 与 patch。build/ 不手工修改、不提交。
+# 从本仓包清单叠加 overlay 与 patch。build/ 不手工修改、不提交。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -7,12 +7,10 @@ BUILD="${ROOT_DIR}/build"
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
-[ -d "${ROOT_DIR}/upstream/yaof/scripts" ] || die "upstream/yaof 不完整，先跑 scripts/sync-upstream.sh"
-
 echo "==> 重建 build/"
 rm -rf "${BUILD}"
 mkdir -p "${BUILD}"
-cp -a "${ROOT_DIR}/upstream/yaof/." "${BUILD}/"
+cp -a "${ROOT_DIR}/profiles" "${BUILD}/"
 
 has_files() { [ -n "$(find "$1" -type f ! -name '.gitkeep' -print -quit 2>/dev/null)" ]; }
 
@@ -62,11 +60,9 @@ done
 echo "==> 组装断言"
 rej="$(find "${BUILD}" -name '*.rej' -print)"
 [ -z "${rej}" ] || die "存在 .rej 文件：${rej}"
-for p in scripts/build.sh profiles/packages.common profiles/packages.x86_64; do
+for p in profiles/packages.common profiles/packages.x86_64; do
 	[ -e "${BUILD}/${p}" ] || die "组装后缺少 ${p}"
 done
-# 上游 25.12 已不带 files/etc/rc.local（定制迁入 system-addon 包），改验我们的 overlay
-# 是否真的落进了 build/files，避免上游 build.sh 不再叠加 files/ 时静默丢文件。
 if has_files "${ROOT_DIR}/overlay/files"; then
 	[ -e "${BUILD}/files" ] || die "overlay/files 未叠加进 build/files"
 fi

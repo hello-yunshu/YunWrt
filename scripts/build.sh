@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# 唯一构建入口。不向 build.sh 传版本：版本由上游 resolve_version() 决定（D3）。
+# 直接使用 OpenWrt 官方 ImageBuilder。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
-SHA="$(cat "${ROOT_DIR}/upstream/yaof.commit" 2>/dev/null || echo unknown)"
+SHA="$(git -C "${ROOT_DIR}" rev-parse HEAD)"
 IB_LOG="$(mktemp -t yunwrt-ib-XXXXXX).log"
 LOG_JSON="${ROOT_DIR}/build-log/${TS}-${SHA:0:7}.json"
 
@@ -75,8 +75,12 @@ if [ "${1:-}" = "--check-feed" ]; then
 	exit 0
 fi
 
-echo "==> 1/7 接口检查"
-bash "${ROOT_DIR}/scripts/check-upstream.sh"
+echo "==> 1/7 校验本地构建配置"
+series="$(cat "${ROOT_DIR}/profiles/series")"
+[[ "$series" =~ ^[0-9]+\.[0-9]+$ ]] || die "版本线无效"
+for profile in common x86_64; do
+    [ -s "${ROOT_DIR}/profiles/packages.$profile" ] || die "缺少包清单 $profile"
+done
 
 echo "==> 2/7 base 校验"
 bash "${ROOT_DIR}/scripts/verify-bases.sh"
@@ -96,11 +100,7 @@ check_feed_ready
 # overlay/files 里的 yun-feed.list 只进镜像 rootfs，构建期 apk 看不到 → 自有包会被跳过。
 # 因此先按上游即将使用的版本号把 IB 解包到位，注入 feed 地址与公钥；上游看到目录已存在即不再下载。
 prepare_imagebuilder() {
-	local series work ib_name ib_dir tarball feed
-	series="$(sed -n 's/^[[:space:]]*local default_major="\([0-9][0-9.]*\)"$/\1/p' \
-		"${ROOT_DIR}/build/scripts/build.sh" | head -1)"
-	[ -n "${series}" ] || die "无法从上游 build.sh 解析版本线（default_major）——上游接口可能已变"
-
+	local work ib_name tarball feed
 	VERSION_UP="$(curl -fsSL --retry 3 "https://downloads.openwrt.org/releases/" |
 		grep -oE 'href="[0-9]+\.[0-9]+\.[0-9]+/"' | sed 's/href="//; s|/"||' |
 		grep -E "^${series//./\\.}\.[0-9]+$" | sort -V | tail -1)"
@@ -234,12 +234,7 @@ ${got}"
 		grep -qxF "${f}" "${ib_dir}/repositories" || die "自有 feed 未写入 ImageBuilder repositories：${f}"
 	done
 
-	# 上游 build/scripts/build.sh 随后会用 `sed -i "1i"` 把 OpenWrt-Add 插到
-	# repositories 第一行，把自有 feed 挤到第二位。mosdns 与 luci-app-mosdns 在
-	# 两个源里是同一个版本号，源顺序就决定了装哪一份——而 OpenWrt-Add 的
-	# mosdns-5.3.4-r15 是无补丁构建，装上就是 953 端口那份故障。
-	# 上游那句插入被 `if ! grep -qxF` 包着，所以先把 OpenWrt-Add 追加到末尾，
-	# 幂等检查就会命中，它不会再插到第一位。
+	# 补充源排在自有及官方源之后。
 	oa_feed="https://qiusimons.github.io/OpenWrt-Add/x86_64/packages.adb"
 	if ! grep -qxF "${oa_feed}" "${ib_dir}/repositories"; then
 		printf '%s\n' "${oa_feed}" >> "${ib_dir}/repositories"
@@ -251,17 +246,25 @@ ${got}"
 }
 prepare_imagebuilder
 
-echo "==> 6/7 构建（上游 ImageBuilder）"
-set +e
-bash "${ROOT_DIR}/build/scripts/build.sh" x86 64 generic packages.x86_64 2>&1 | tee "${IB_LOG}"
-rc=${PIPESTATUS[0]}
-set -e
-[ "${rc}" -eq 0 ] || die "上游 build.sh 退出码 ${rc}，日志：${IB_LOG}"
+echo "==> 6/7 OpenWrt ImageBuilder"
+VERSION="$VERSION_UP"
+files="${ROOT_DIR}/build/files"
+mkdir -p "$files/etc/apk/keys" "$files/etc/apk/repositories.d"
+curl -fsSL --retry 3 https://qiusimons.github.io/OpenWrt-Add/keys/custom-feed.rsa.pub -o "$ib_dir/keys/custom-feed.rsa.pub"
+cp "$ib_dir/keys/custom-feed.rsa.pub" "$files/etc/apk/keys/"
+printf '%s\n' "$oa_feed" > "$files/etc/apk/repositories.d/customfeeds.list"
 
-# 兜底复核：prepare_imagebuilder 里是把 OpenWrt-Add 追加到末尾、借上游的
-# `grep -qxF` 幂等检查挡住它抢首位。上游若改了写法（无条件 sed 1i、或换成
-# 别的前置注入），这条就不再成立，自有 feed 会被挤到第二位，同版本号的
-# mosdns 就可能装成 OpenWrt-Add 的无补丁构建。这里按上游跑完后的实际文件复核。
+# APK 的 ABI 字段可能附带多个标签，仅使用首个字段。
+python3 - "$ib_dir/Makefile" <<'PYTHON'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+s = p.read_text()
+p.write_text(s.replace("awk -F= '{print $$2; exit}'", """awk -F= '{split($$2,a," "); print a[1]; exit}'"""))
+PYTHON
+packages="$(awk '{sub(/#.*/, "")} NF {print}' "${ROOT_DIR}"/build/profiles/packages.{common,x86_64} | tr '\n' ' ')"
+make -C "$ib_dir" image PROFILE=generic PACKAGES="$packages" FILES="$files" ROOTFS_PARTSIZE=1024 2>&1 | tee "$IB_LOG"
+
 mapfile -t yun_feed_urls < <(grep -v '^[[:space:]]*#' "${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
 	awk 'NF')
 [ "${#yun_feed_urls[@]}" -gt 0 ] || die "yun-feed.list 里没有 feed 地址"
@@ -274,7 +277,7 @@ for f in "${yun_feed_urls[@]}"; do
 done
 echo "    feed 顺序复核通过：自有 feed 仍在首位"
 
-echo "==> 6/7 缺包检查（上游默认 WARNING 跳过，这里升级为硬失败）"
+echo "==> 6/7 缺包检查"
 skipped="$(sed -n 's/.*skipping: //p' "${IB_LOG}" | tr '\n' ' ' | sed 's/  */ /g')"
 [ -z "${skipped}" ] || die "以下包在 feed 中不可用，镜像不完整：${skipped}"
 
@@ -286,11 +289,6 @@ bash "${ROOT_DIR}/scripts/check-dns-guard.sh"
 
 echo "==> 6/7 mosdns 配置门禁（自带配置与二进制配套、953 真能监听）"
 bash "${ROOT_DIR}/scripts/check-mosdns-config.sh"
-
-VERSION="$(sed -n 's/.*Using OpenWrt release: //p' "${IB_LOG}" | head -1)"
-[ -n "${VERSION}" ] || die "无法从构建日志解析 OpenWrt 版本"
-[ "${VERSION}" = "${VERSION_UP}" ] ||
-	die "上游实际使用 ${VERSION}，与预置的 ${VERSION_UP} 不一致：自有 feed 可能未注入"
 
 echo "==> 6/7 patch 基线（按实际解析出的 release）"
 bash "${ROOT_DIR}/scripts/check-patch-bases.sh" "${VERSION}"
@@ -330,12 +328,12 @@ for p in ${REMOVED}; do
 done
 [ -z "${removed_present}" ] || die "显式移除的包仍在镜像里：${removed_present}（-pkg 语法可能已失效）"
 
-# 产物改名：上游产物固定带 YAOF 前缀
-for f in "${ROOT_DIR}"/build/artifact/YAOF-*; do
-	[ -e "${f}" ] || continue
-	n="$(dirname "$f")/$(basename "$f" | sed 's/^YAOF-/YunWrt-/')"
-	mv -f "$f" "$n"
-	echo "    $(basename "$n")"
+mkdir -p "$ROOT_DIR/build/artifact"
+stamp="$(date -u +%F)"
+for fs in ext4 squashfs; do
+    images=("$ib_dir"/bin/targets/x86/64/*-generic-"$fs"-combined-efi.img.gz)
+    [ "${#images[@]}" -eq 1 ] || die "$fs EFI 镜像数量异常"
+    cp "${images[0]}" "$ROOT_DIR/build/artifact/YunWrt-x86-64-$VERSION-$stamp-$fs-combined-efi.img.gz"
 done
 
 # Hyper-V 动态 VHDX：ImageBuilder 不带 qemu-img，VHDX_IMAGES 又默认关闭，
@@ -374,7 +372,7 @@ ARTIFACT="$(basename "$(ls -1 "${ROOT_DIR}"/build/artifact/YunWrt-*.img.gz 2>/de
 
 jq -n \
 	--arg built_at "${TS}" \
-	--arg yaof_commit "${SHA}" \
+	--arg yunwrt_commit "${SHA}" \
 	--arg openwrt_version "${VERSION}" \
 	--arg kernel_version "${KERNEL}" \
 	--arg feed_index_sha256 "${FEED_SHA:-unavailable}" \
@@ -382,7 +380,7 @@ jq -n \
 	--rawfile manifest "${MANIFEST}" \
 	'{
     built_at: $built_at,
-    yaof_commit: $yaof_commit,
+    yunwrt_commit: $yunwrt_commit,
     openwrt_version: $openwrt_version,
     kernel_version: $kernel_version,
     kmod_vermagic: "",

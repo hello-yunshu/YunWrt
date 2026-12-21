@@ -9,6 +9,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "profiles/**"
       - "overlay/**"
       - "patches/**"
       - "scripts/**"
@@ -58,10 +59,6 @@ jobs:
             build-essential libncurses-dev gawk gettext libssl-dev unzip \
             rsync zstd file wget curl ca-certificates jq python3 swig cpio qemu-utils
 
-      - name: 同步上游 YAOF
-        if: env.FEED_READY != 'false'
-        run: bash scripts/sync-upstream.sh
-
       - name: 构建
         if: env.FEED_READY != 'false'
         run: bash scripts/build.sh
@@ -83,7 +80,6 @@ jobs:
           log="$(ls -1 build-log/*.json | tail -1)"
           ver="$(jq -r '.openwrt_version' "${log}")"
           kernel="$(jq -r '.kernel_version // "unknown"' "${log}")"
-          yaof="$(jq -r '.yaof_commit // "unknown"' "${log}")"
           [ -n "${ver}" ] && [ "${ver}" != "null" ]
           echo "OPENWRT_VERSION=${ver}" >> "$GITHUB_ENV"
           build_sha="${GITHUB_SHA:-$(git rev-parse HEAD)}"
@@ -99,7 +95,6 @@ jobs:
             echo
             echo "- 构建 commit: [\`${build_sha}\`](${server}/${repo}/commit/${build_sha})"
             echo "- 构建 run: [#${run_id}](${server}/${repo}/actions/runs/${run_id})"
-            echo "- 上游 YAOF commit: \`${yaof}\`"
             echo "- OpenWrt 版本: \`${ver}\`"
             echo "- 内核版本: \`${kernel}\`"
             echo
@@ -114,7 +109,7 @@ jobs:
       # 规则对齐 SWrt：tag 为 <平台>-<上游版本>，Release 名带产品名，不是 prerelease。
       # 每次构建都发布，同一上游版本直接覆盖资产（先删旧资产再传，避免按日期累积）。
       - name: 创建或更新 Release
-        if: env.FEED_READY != 'false'
+        if: github.ref == 'refs/heads/main' && env.FEED_READY != 'false'
         uses: ncipollo/release-action@v1.21.0
         with:
           name: YunWrt-${{ env.OPENWRT_VERSION }}

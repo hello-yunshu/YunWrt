@@ -24,12 +24,7 @@ die() {
 	exit 1
 }
 
-[ -f "${ROOT_DIR}/build/scripts/build.sh" ] || die "缺少 build/scripts/build.sh，先跑 scripts/sync-upstream.sh 与 scripts/assemble.sh"
-
-# 与 build.sh 同一套版本解析：跟随上游 25.12 系列最新（不锁点版本）
-series="$(sed -n 's/^[[:space:]]*local default_major="\([0-9][0-9.]*\)"$/\1/p' \
-	"${ROOT_DIR}/build/scripts/build.sh" | head -1)"
-[ -n "${series}" ] || die "无法从上游 build.sh 解析版本线"
+series="$(cat "${ROOT_DIR}/profiles/series")"
 VERSION="${VERSION:-$(curl -fsSL --retry 3 "https://downloads.openwrt.org/releases/" |
 	grep -oE 'href="[0-9]+\.[0-9]+\.[0-9]+/"' | sed 's/href="//; s|/"||' |
 	grep -E "^${series//./\\.}\.[0-9]+$" | sort -V | tail -1)}"

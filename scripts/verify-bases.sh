@@ -3,7 +3,7 @@
 set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-UP="${ROOT_DIR}/upstream/yaof"
+UP="${ROOT_DIR}/profiles"
 ALLOW_DRIFT=0
 [ "${1:-}" = "--allow-base-drift" ] && ALLOW_DRIFT=1
 ERR=0
