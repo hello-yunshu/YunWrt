@@ -1,0 +1,7 @@
+{
+  "kind": "add",
+  "upstream_path": "etc/rc.d/S75mosdns",
+  "asserts": [],
+  "reason": "构建期直接把 mosdns 开机自启链接打进镜像（S75 = /etc/init.d/mosdns 的 START），不再依赖首启 uci-defaults 脚本 enable",
+  "owner": "yunwrt"
+}

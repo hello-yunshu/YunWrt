@@ -10,22 +10,32 @@
 # 加载即 FATAL，FATAL 只进 procd 日志；dnsmasq 上游由 OpenClash 占着，日常完全
 # 看不出异常，直到代理挂掉需要 953 兜底时才暴露。
 #
-# 所以这里把"二进制不配套"变成构建期失败。检查分两层：
-#   静态层：overlay 与 uci-defaults 是否自洽（无需构建即可跑）
-#   镜像层：rootfs 里的 mosdns 真的带补丁（assemble + ImageBuilder 之后才可跑）
+# 关于开机自启（2026-12-21 改为构建期固化）：
+#   旧版靠 overlay 的 uci-defaults 脚本 97-yunwrt-mosdns 在升级/首启后首次开机
+#   去改 UCI（configfile/listen_port/remote_dns…）、enable、restart。它在 sysupgrade
+#   保留配置之后仍无条件 uci set，会把用户自己在 LuCI 里调好的 mosdns 配置冲掉。
+#   现在：
+#     - 开机自启：构建期就把 /etc/rc.d/S75mosdns -> ../init.d/mosdns 打进镜像
+#       （overlay/files/etc/rc.d/，sysupgrade 不带 /etc/rc.d，必须来自镜像本身）；
+#     - 不再有任何 mosdns 的首启脚本，升级/首启都不碰 /etc/config/mosdns，
+#       设备沿用 sysupgrade 保留的配置，全新安装则用 luci-app-mosdns 包自带默认值。
+#
+# 所以这里把"二进制不配套"和"自启链接缺失"变成构建期失败。检查分两层：
+#   静态层：overlay 是否自洽（无需构建即可跑）
+#   镜像层：rootfs 里的 mosdns 真的带补丁、自启链接真的在（assemble + ImageBuilder 之后才可跑）
 set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OVERLAY="${ROOT_DIR}/overlay/files"
-UCI_DEFAULTS="${OVERLAY}/etc/uci-defaults/97-yunwrt-mosdns"
-EXPECT_CONF="/var/etc/mosdns.json"
+RC_LINK_REL="etc/rc.d/S75mosdns"
+RC_LINK_TARGET="../init.d/mosdns"
 ERR=0
 
 die() { printf '  FAIL %s\n' "$*" >&2; ERR=$((ERR + 1)); }
 ok() { printf '  ok  %s\n' "$*"; }
 note() { printf '  note %s\n' "$*"; }
 
-echo "==> 静态层：配置模式与 uci-defaults"
+echo "==> 静态层：overlay 与开机自启"
 
 # overlay 里不能再躺一份 mosdns 配置。带 config_custom.yaml 就意味着 configfile
 # 被钉在那个取值上，界面上的开关全部隐藏——正是这一版要根除的状态。
@@ -35,42 +45,19 @@ else
 	ok "overlay 未覆盖 /etc/mosdns"
 fi
 
-if [ ! -f "${UCI_DEFAULTS}" ]; then
-	die "缺少 overlay/files/etc/uci-defaults/97-yunwrt-mosdns"
+# 首启脚本已删除：它会在 sysupgrade 之后首次开机无条件覆盖用户的 mosdns 配置。
+if [ -e "${OVERLAY}/etc/uci-defaults/97-yunwrt-mosdns" ]; then
+	die "overlay/files/etc/uci-defaults/97-yunwrt-mosdns 又出现了：该脚本已废弃（会覆盖用户的 mosdns 配置），自启改由 ${RC_LINK_REL} 提供"
 else
-	if grep -qF "set mosdns.config.configfile='${EXPECT_CONF}'" "${UCI_DEFAULTS}"; then
-		ok "uci-defaults 把 configfile 设为 ${EXPECT_CONF}（走上游生成器）"
-	else
-		die "uci-defaults 未把 configfile 设为 ${EXPECT_CONF}"
-	fi
-	if grep -qF "= \"${EXPECT_CONF}\"" "${UCI_DEFAULTS}"; then
-		ok "uci-defaults 回读校验 configfile"
-	else
-		die "uci-defaults 没有回读校验 configfile（commit 失败不会体现在 restart 返回码里）"
-	fi
+	ok "overlay 不再有 97-yunwrt-mosdns 首启脚本"
+fi
 
-	# 953 是 openclash-dns-guard 的 fallback_port，也是 OpenClash 指向 mosdns 的
-	# 地址。生成器默认是 5335，不对齐就会让整条 DNS 链断掉。
-	if grep -qE "^set mosdns\.config\.listen_port='953'" "${UCI_DEFAULTS}"; then
-		ok "listen_port 固定为 953（与 dns-guard 的 fallback_port 对齐）"
-	else
-		die "uci-defaults 未把 listen_port 设为 953：生成器默认 5335，会让 dns-guard 降级到没人监听的端口"
-	fi
-	if grep -qE "^set mosdns\.config\.listen_address='127\.0\.0\.1'" "${UCI_DEFAULTS}"; then
-		ok "listen_address 固定为 127.0.0.1（不做 DNS 劫持）"
-	else
-		die "uci-defaults 未把 listen_address 设为 127.0.0.1"
-	fi
-
-	# 生成器默认 remote_dns 是 tls://8.8.8.8。这条线路上 853 会被中断（SYN 无响应
-	# 或握手后单向 EOF），留着只会让"国外域名"分支卡到超时。
-	if grep -qE "^(set|add_list) mosdns\.config\.(remote_dns|local_dns)=.*tls://(1\.1\.1\.1|8\.8\.8\.8)" "${UCI_DEFAULTS}"; then
-		die "uci-defaults 把上游设成境外 DoT：WAN 直连下不可用"
-	elif grep -qE "^set mosdns\.config\.remote_dns=" "${UCI_DEFAULTS}"; then
-		ok "remote_dns 已改为国内可用上游"
-	else
-		die "uci-defaults 未覆盖 remote_dns：生成器默认 tls://8.8.8.8 在这条线路上不可用"
-	fi
+# 开机自启必须靠镜像里自带的 rc.d 链接。sysupgrade 备份不含 /etc/rc.d，
+# 所以这条链接只能来自构建期 overlay，不能靠首启脚本现补。
+if [ -L "${OVERLAY}/${RC_LINK_REL}" ] && [ "$(readlink "${OVERLAY}/${RC_LINK_REL}")" = "${RC_LINK_TARGET}" ]; then
+	ok "overlay 提供 ${RC_LINK_REL} -> ${RC_LINK_TARGET}（构建期固化开机自启）"
+else
+	die "overlay 缺少 ${RC_LINK_REL} -> ${RC_LINK_TARGET}：升级后 mosdns 不会随开机启动（/etc/rc.d 不进 sysupgrade 备份）"
 fi
 
 echo "==> 镜像层：build/ 的 rootfs"
@@ -87,10 +74,16 @@ done < <(find "${ROOT_DIR}/build" -type d -path '*/build_dir/*/root-x86' 2>/dev/
 if [ -z "${rootfs}" ]; then
 	note "没有 build/ 的 rootfs（尚未 assemble/构建），跳过镜像层检查"
 else
-	if [ ! -f "${rootfs}/etc/uci-defaults/97-yunwrt-mosdns" ]; then
-		die "rootfs 里没有 97-yunwrt-mosdns：overlay 未叠加进 rootfs（半成品构建，或上游不再支持 FILES）；mosdns 会保持 luci-app-mosdns 的默认装态 enabled=0"
+	if [ ! -f "${rootfs}/etc/init.d/mosdns" ]; then
+		die "rootfs 里没有 /etc/init.d/mosdns：mosdns 未进镜像"
+	elif [ ! -L "${rootfs}/${RC_LINK_REL}" ] || [ "$(readlink "${rootfs}/${RC_LINK_REL}")" != "${RC_LINK_TARGET}" ]; then
+		die "rootfs 里缺少 ${RC_LINK_REL} -> ${RC_LINK_TARGET}：镜像构建期没把开机自启链接带上，升级/重启后 mosdns 不会自启"
 	else
-		ok "rootfs 带上了 97-yunwrt-mosdns"
+		ok "rootfs 带 ${RC_LINK_REL} -> ${RC_LINK_TARGET}（开机自启已固化进镜像）"
+	fi
+
+	if [ -e "${rootfs}/etc/uci-defaults/97-yunwrt-mosdns" ]; then
+		die "rootfs 仍带 97-yunwrt-mosdns：该脚本已废弃，会覆盖用户的 mosdns 配置"
 	fi
 
 	# 这一条是本门禁的核心：镜像里的 mosdns 必须是补丁版。三个插件名只要缺一个，
