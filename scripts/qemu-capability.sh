@@ -210,6 +210,20 @@ esac
 	exit 1
 }
 
+# 发布镜像禁用串口。仅在解压后的临时副本为普通启动项打开 ttyS0，
+# 保持 FAT 文件长度不变，原镜像和 failsafe 启动项保持原样。
+python3 - "$RUN" <<'PYTHON' || exit 1
+import re, sys
+with open(sys.argv[1], "r+b") as disk:
+    header = disk.read(65 * 1024 * 1024)
+    pattern = rb'linux /boot/vmlinuz root=[^\r\n ]+ rootwait noinitrd mitigations=off'
+    matches = list(re.finditer(pattern, header))
+    if len(matches) != 1:
+        sys.exit("无法定位唯一普通 GRUB 启动项")
+    disk.seek(matches[0].end() - len(b"mitigations=off"))
+    disk.write(b"console=ttyS0  ")
+PYTHON
+
 mkfifo "${WORK}/console.in"
 "${QEMU_BIN}" \
 	-machine q35,accel=tcg \
