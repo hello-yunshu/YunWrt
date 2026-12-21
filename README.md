@@ -2,52 +2,58 @@
 
 **简体中文** · [English](README.en.md)
 
-基于 OpenWrt 25.12 的自用 x86_64 OpenWrt 固件。使用官方 ImageBuilder 和独立覆盖层组装物理机与 Hyper-V 镜像。
+面向 x86_64 软路由的个人定制固件，支持 UEFI 物理机和 Hyper-V 虚拟机。YunWrt 直接使用 OpenWrt 25.12 官方 ImageBuilder 构建，独立维护软件包清单、系统配置和发布流程。
 
-[固件下载](https://github.com/hello-yunshu/YunWrt/releases) · [能力清单](docs/capabilities.md) · [构建记录](https://github.com/hello-yunshu/YunWrt/actions/workflows/build.yml)
+[下载最新固件](https://github.com/hello-yunshu/YunWrt/releases/latest) · [构建记录](https://github.com/hello-yunshu/YunWrt/actions/workflows/build.yml) · [自维护软件源](https://github.com/hello-yunshu/yun-openwrt-packages)
 
-## 下载与刷机
+## 选择镜像
 
-在 [Releases](https://github.com/hello-yunshu/YunWrt/releases) 下载镜像和同批次的 SHA-256 清单，校验后再写入。
+| 使用场景 | 下载文件后缀 | 解压后 |
+| --- | --- | --- |
+| UEFI 物理机或 U 盘，使用可写的 EXT4 根文件系统 | `ext4-combined-efi.img.gz` | 将 `.img` 写入整盘 |
+| UEFI 物理机，使用 SquashFS 只读根文件系统 | `squashfs-combined-efi.img.gz` | 将 `.img` 写入整盘 |
+| Hyper-V 虚拟机 | `ext4-combined-efi.vhdx.gz` | 直接挂载 `.vhdx` 作为启动磁盘 |
 
-| 文件后缀 | 用途 |
-| --- | --- |
-| `ext4-combined-efi.img.gz` | UEFI 物理机、U 盘，或作为虚拟磁盘转换的底图 |
-| `squashfs-combined-efi.img.gz` | 使用 SquashFS 根文件系统的 UEFI 镜像 |
-| `ext4-combined-efi.vhdx.gz` | 解压后可挂载到 Hyper-V 虚拟机 |
+同一 OpenWrt 版本重新构建时会替换发布文件。请从同一批次下载镜像和 `.sha256sum`，在解压前核对压缩包的 SHA-256。只下载一份镜像时，在仅含该镜像和校验清单的目录中运行以下命令。
 
-物理机刷写前请备份目标磁盘。将解压后的 `.img` 写入**整块目标磁盘**，这会覆盖原有数据。用 UEFI 启动，默认 LAN 地址为 `192.168.2.1`，LuCI 入口为 `http://192.168.2.1/cgi-bin/luci`。
+```sh
+# Linux
+sha256sum --check --ignore-missing YunWrt-*.sha256sum
+# macOS
+shasum -a 256 *.gz
+```
+
+macOS 用户请将输出与清单中同名文件的哈希值比对。
+
+> **整盘写入会覆盖原有数据。** 请先备份并确认目标磁盘。使用 UEFI 启动后，将电脑接入 LAN，在可信局域网内通过 HTTP 打开 LuCI。默认地址为 `http://192.168.2.1/cgi-bin/luci`。
+
+## 内置功能
+
+- **转发与 NAT**　Linux 软件流表加速 TCP 和 UDP 转发，FlowCone 提供 UDP 全锥形 NAT。
+- **代理与 DNS**　集成 OpenClash。其 DNS 服务不可用时，DNS Guard 将解析请求切换到 MosDNS。
+- **管理与调优**　通过 LuCI 管理 Nginx 站点和反向代理，使用 Performance Manager 查看性能指标、运行基准测试和调整系统参数。
+
+项目按个人使用场景维护，未做完整安全审计，也不保证兼容所有设备。部署前请核对[功能与验收清单](docs/capabilities.md)。
 
 ## 本地构建
 
-在 Linux x86_64 环境运行。macOS 可用 amd64 Linux 容器。依赖包括 `bash git curl rsync zstd unzip gawk gettext libssl-dev python3 jq cpio file bc swig build-essential qemu-utils`（`qemu-utils` 提供 `qemu-img`）。
+在 Linux x86_64 上运行。macOS 可使用 amd64 Linux 容器。以下命令适用于已检出本仓库的 Ubuntu 24.04 环境。
 
 ```sh
+sudo apt-get update
+sudo apt-get install -y build-essential libncurses-dev gawk gettext libssl-dev unzip \
+  rsync zstd file wget curl ca-certificates jq python3 swig cpio qemu-utils git bc
 ./scripts/build.sh
 ```
 
-构建会检查版本线、补丁基线、包清单和自有软件源。缺包、基线漂移或软件源注入失败都会中止构建。
+镜像与校验清单位于 `build/artifact/`，包版本与构建来源记录位于 `build-log/`。安装 QEMU 和 OVMF 后，可用 EXT4 镜像检查网络、LuCI、DNS 和转发功能。
 
-构建产物位于 `build/artifact/`，包清单和来源快照位于 `build-log/`。可以用 `./scripts/qemu-capability.sh <ext4-img.gz>` 进行能力验收。
+```sh
+./scripts/qemu-capability.sh build/artifact/*-ext4-combined-efi.img.gz
+```
 
-## 上游与自有维护范围
+## 维护与发布
 
-- `profiles/series` 指定 25.12 系列，构建时选择最新正式点版本，直接调用 OpenWrt 官方 ImageBuilder。包清单由本仓维护，不再同步外部构建仓库。
-- 构建时优先使用自维护的 `yun-openwrt-packages`，其次为 OpenWrt 官方源，最后为 OpenWrt-Add 补充源。更新版本线前需确认内核包匹配。
-- 仅 main 发布 Release。其他分支可手动运行 build，下载 Actions 产物做 QEMU 验收。
-
-**这是自用项目，不是产品**：不承诺兼容性，不接泛用需求，不做安全审计。可以自己改，但我不负责别人的机器。
-
-## 项目结构
-
-| 路径 | 用途 |
-| --- | --- |
-| [profiles/](profiles/) | 版本线、基础包清单和来源记录 |
-| [overlay/](overlay/) · [patches/](patches/) | 文件覆盖、额外软件包和运行时补丁 |
-| [scripts/](scripts/) | 检查、构建和验收 |
-
-发布标签为 `X86-<上游版本>`。同一标签会替换镜像资产，便于获取该上游版本的最新构建。项目按自用场景维护，使用前请核对[固件能力清单](docs/capabilities.md)。
-
-## 相关项目
-
-[包清单原始来源 QiuSimons/YAOF](https://github.com/QiuSimons/YAOF) · [Yun 统一软件源](https://github.com/hello-yunshu/yun-openwrt-packages)
+- [profiles/](profiles/) 定义版本系列和基础包清单。构建时选取该系列最新正式版。包清单的原始来源和许可见[来源说明](profiles/README.md)。
+- [overlay/](overlay/) 存放系统配置和增减包清单，[patches/](patches/) 存放运行时补丁。构建优先使用自维护软件源，其次为 OpenWrt 官方源，最后为 OpenWrt-Add 补充源。
+- [构建脚本](scripts/build.sh) 检查软件源、补丁基线和最终包清单。只有 `main` 更新 `X86-<OpenWrt 版本>` 发布标签下的文件。其他分支可手动运行构建工作流，从 Actions 下载测试产物。

@@ -2,22 +2,58 @@
 
 [简体中文](README.md) · **English**
 
-Personal x86_64 OpenWrt firmware using the official OpenWrt 25.12 ImageBuilder and a separate overlay.
+YunWrt is a personal OpenWrt firmware build for x86_64 routers running on UEFI hardware or Hyper-V. It uses the official OpenWrt 25.12 ImageBuilder directly and maintains its own package lists, system configuration and release workflow.
 
-[Firmware](https://github.com/hello-yunshu/YunWrt/releases) · [Capabilities](docs/capabilities.md) · [Builds](https://github.com/hello-yunshu/YunWrt/actions/workflows/build.yml)
+[Latest firmware](https://github.com/hello-yunshu/YunWrt/releases/latest) · [Build history](https://github.com/hello-yunshu/YunWrt/actions/workflows/build.yml) · [Package feed](https://github.com/hello-yunshu/yun-openwrt-packages)
 
-## Download and boot
+## Choose an image
 
-Get an image and its SHA-256 checksums from the same [release](https://github.com/hello-yunshu/YunWrt/releases). Use an EFI `.img.gz` for a physical disk or for conversion to a virtual disk. For Hyper-V, decompress the `.vhdx.gz` and attach it directly.
+| Target | Filename suffix | After decompression |
+| --- | --- | --- |
+| UEFI hardware or USB drive with a writable EXT4 root | `ext4-combined-efi.img.gz` | Write the `.img` to the whole disk |
+| UEFI hardware with a read-only SquashFS root | `squashfs-combined-efi.img.gz` | Write the `.img` to the whole disk |
+| Hyper-V virtual machine | `ext4-combined-efi.vhdx.gz` | Attach the `.vhdx` as the boot disk |
 
-Back up the destination before writing a raw image to the whole disk. Boot via UEFI. The default LAN address is `192.168.2.1`.
+Rebuilds replace the assets for the same OpenWrt version. Download the image and `.sha256sum` file from the same build. Before decompressing, run the appropriate command in a directory containing only the downloaded image and checksum file.
 
-## Build
+```sh
+# Linux
+sha256sum --check --ignore-missing YunWrt-*.sha256sum
+# macOS
+shasum -a 256 *.gz
+```
 
-Run `./scripts/build.sh` on Linux x86_64 or in an amd64 Linux container. `qemu-img` is required to produce the Hyper-V disk. Images are written to `build/artifact/`. Each upstream version has one release tag whose assets are refreshed when rebuilt.
+On macOS, compare the output with the checksum for the matching filename.
 
-See the [capability checklist](docs/capabilities.md) and [package list attribution](profiles/README.md).
+> **Writing a raw image overwrites the entire disk.** Back up your data and confirm the destination first. Boot via UEFI, connect to the LAN and open LuCI at `http://192.168.2.1/cgi-bin/luci`. Use a trusted network because the management interface uses HTTP.
 
-## Maintenance
+## Included features
 
-YunWrt selects the latest stable release in `profiles/series` and maintains both package lists locally. Build priority is the YunWrt feed, official repositories, then OpenWrt-Add. Only main publishes releases. Manual branch builds produce test artifacts. This personal build carries no compatibility guarantee or security audit.
+- **Forwarding and NAT** — Linux software flow offloading accelerates TCP and UDP forwarding. FlowCone provides full-cone NAT for UDP.
+- **Proxy and DNS** — DNS Guard switches queries to MosDNS when the OpenClash DNS service becomes unavailable.
+- **Administration and tuning** — Manage Nginx sites and reverse proxies in LuCI. Use Performance Manager to inspect metrics, run benchmarks and tune system settings.
+
+This personal build has not undergone a full security audit. Hardware compatibility varies. Review the [feature checklist](docs/capabilities.md) before deploying.
+
+## Build locally
+
+Use Linux x86_64 or an amd64 Linux container on macOS. From a checkout of this repository on Ubuntu 24.04, run the following commands.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential libncurses-dev gawk gettext libssl-dev unzip \
+  rsync zstd file wget curl ca-certificates jq python3 swig cpio qemu-utils git bc
+./scripts/build.sh
+```
+
+Images and checksums go to `build/artifact/`. Package versions and build metadata go to `build-log/`. With QEMU and OVMF installed, test networking, LuCI, DNS and forwarding on the EXT4 image.
+
+```sh
+./scripts/qemu-capability.sh build/artifact/*-ext4-combined-efi.img.gz
+```
+
+## Maintenance and releases
+
+- [profiles/](profiles/) defines the OpenWrt series and base packages. Builds select the latest stable release in that series. See [package list attribution and license](profiles/README.md).
+- [overlay/](overlay/) contains system configuration and package additions and exclusions. [patches/](patches/) contains runtime patches. Builds prioritize the YunWrt feed, followed by official OpenWrt repositories and OpenWrt-Add.
+- The [build script](scripts/build.sh) checks feeds, patch baselines and the final package manifest. Only `main` updates release assets under `X86-<OpenWrt version>`. Run the workflow manually on other branches to download test artifacts from Actions.
