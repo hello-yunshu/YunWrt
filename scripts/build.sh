@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 SHA="$(git -C "${ROOT_DIR}" rev-parse HEAD)"
-IB_LOG="$(mktemp -t yunwrt-ib-XXXXXX).log"
+IB_LOG="$(mktemp -t yunwrt-ib-XXXXXX)"
 LOG_JSON="${ROOT_DIR}/build-log/${TS}-${SHA:0:7}.json"
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -75,6 +75,7 @@ if [ "${1:-}" = "--check-feed" ]; then
 	exit 0
 fi
 
+mkdir -p "${ROOT_DIR}/build-log"
 echo "==> 1/7 校验本地构建配置"
 series="$(cat "${ROOT_DIR}/profiles/series")"
 [[ "$series" =~ ^[0-9]+\.[0-9]+$ ]] || die "版本线无效"
@@ -96,9 +97,7 @@ echo "==> 5/7 feed 就绪检查 + 预置 ImageBuilder（注入自有 feed）"
 check_feed_ready
 
 
-# 上游 build.sh 只把自己维护的 feed 写进 IB 的 repositories；
-# overlay/files 里的 yun-feed.list 只进镜像 rootfs，构建期 apk 看不到 → 自有包会被跳过。
-# 因此先按上游即将使用的版本号把 IB 解包到位，注入 feed 地址与公钥；上游看到目录已存在即不再下载。
+# 构建期的仓库顺序独立于写入 rootfs 的 apk 配置。
 prepare_imagebuilder() {
 	local work ib_name tarball feed
 	VERSION_UP="$(curl -fsSL --retry 3 "https://downloads.openwrt.org/releases/" |

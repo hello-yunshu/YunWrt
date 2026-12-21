@@ -14,7 +14,13 @@ die() { printf 'FAIL %s\n' "$*" >&2; ERR=$((ERR + 1)); }
 # 单包 CONFLICTS，进镜像会破坏安装。all 包名不在本正则内，不会被误拦。
 FORBIDDEN='tc-tiny|3proxy|performance-manager|luci-app-performance-manager|performance-manager-rill|luci-i18n-performance-manager-zh-cn|rill-runtime-preview|dnsmasq_full_ipset|luci-app-wireguard|kmod-ipt-nat6'
 
-mapfile_or_read() { cat "$@"; }
+for profile in common x86_64; do
+    file="$ROOT_DIR/profiles/packages.$profile"
+    [ -s "$file" ] || die "缺少包清单 $profile"
+    if sed 's/[[:space:]]*#.*//' "$file" | grep -Ex "$FORBIDDEN"; then
+        die "$profile 含禁用包"
+    fi
+done
 
 echo "==> 收集 overlay/packages/*.extra"
 list="$(find "${ROOT_DIR}/overlay/packages" -maxdepth 1 -name '*.extra' -type f -exec cat {} + 2>/dev/null || true)"
@@ -40,8 +46,8 @@ echo "==> 检查 profiles 里的包名与 overlay 不冲突"
 overlap="$(comm -12 \
 	<(printf '%s\n' "${pkgs}" | sort -u) \
 	<(cat "${ROOT_DIR}/profiles/packages.common" "${ROOT_DIR}/profiles/packages.x86_64" 2>/dev/null | sed 's/[[:space:]]*#.*//' | awk 'NF' | sort -u) 2>/dev/null)"
-# 与上游重复无害（apk 会去重），只提示，避免上游新增同名包时误报
-[ -z "${overlap}" ] || echo "  note 与上游 profiles 重复（可清理）：$(echo ${overlap})"
+# 仅提示重复包，保留负条目覆盖语义
+[ -z "${overlap}" ] || echo "  note 与基础 profiles 重复（可清理）：$(echo ${overlap})"
 
 if [ "${ERR}" -ne 0 ]; then
 	printf '==> 包检查失败：%d 项\n' "${ERR}" >&2

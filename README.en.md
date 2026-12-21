@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-Personal x86_64 OpenWrt firmware built from YAOF 25.12 using the upstream ImageBuilder and a separate overlay.
+Personal x86_64 OpenWrt firmware using the official OpenWrt 25.12 ImageBuilder and a separate overlay.
 
 [Firmware](https://github.com/hello-yunshu/YunWrt/releases) · [Capabilities](docs/capabilities.md) · [Builds](https://github.com/hello-yunshu/YunWrt/actions/workflows/build.yml)
 
@@ -16,8 +16,8 @@ Back up the destination before writing a raw image to the whole disk. Boot via U
 
 Run `./scripts/build.sh` on Linux x86_64 or in an amd64 Linux container. `qemu-img` is required to produce the Hyper-V disk. Images are written to `build/artifact/`. Each upstream version has one release tag whose assets are refreshed when rebuilt.
 
-See the [capability checklist](docs/capabilities.md) and [upstream YAOF project](https://github.com/QiuSimons/YAOF).
+See the [capability checklist](docs/capabilities.md) and [package list attribution](profiles/README.md).
 
 ## Maintenance
 
-YAOF supplies version resolution, base package lists and ImageBuilder orchestration. The mirror in `upstream/yaof/` is pinned by `upstream/yaof.commit` and maintained through the sync script. YunWrt prioritizes the matching `yun-openwrt-packages` feed (25.12.7 or 25.12.6) and maintains its own overlays, patches, feed integration, checks and releases. This personal build carries no compatibility guarantee or security audit.
+YunWrt selects the latest stable release in `profiles/series` and maintains both package lists locally. Build priority is the YunWrt feed, official repositories, then OpenWrt-Add. Only main publishes releases. Manual branch builds produce test artifacts. This personal build carries no compatibility guarantee or security audit.

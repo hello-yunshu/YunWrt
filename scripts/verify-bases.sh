@@ -1,18 +1,11 @@
 #!/usr/bin/env bash
-# overlay/patch 失效检测（D9）。默认硬失败；--allow-base-drift 仅用于人工排障，产物不得发布。
+# 独立构建只接受自有新增文件。对包内文件的修改须经 patches 的基线校验。
 set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-UP="${ROOT_DIR}/profiles"
-ALLOW_DRIFT=0
-[ "${1:-}" = "--allow-base-drift" ] && ALLOW_DRIFT=1
 ERR=0
-WARN=0
-
 bad() { printf '  FAIL %s\n' "$*" >&2; ERR=$((ERR + 1)); }
 ok() { printf '  ok  %s\n' "$*"; }
-warn() { printf '  WARN %s\n' "$*" >&2; WARN=$((WARN + 1)); }
-
 command -v jq >/dev/null 2>&1 || { echo "FAIL jq 不可用，无法校验 meta.json" >&2; exit 1; }
 
 echo "==> 每个 overlay 文件必须有 .meta.json"
@@ -28,7 +21,6 @@ while IFS= read -r m; do
 	rel="${rel%.meta.json}"
 	kind="$(jq -r '.kind // empty' "$m")"
 	upath="$(jq -r '.upstream_path // empty' "$m")"
-	base="$(jq -r '.base_sha256 // empty' "$m")"
 
 	[ -f "${ROOT_DIR}/overlay/files/${rel}" ] || {
 		bad "${rel}: meta.json 存在但文件不存在"
@@ -39,39 +31,8 @@ while IFS= read -r m; do
 		continue
 	}
 
-	exists=0
-	[ -e "${UP}/${upath}" ] && exists=1
-
-	case "${kind}" in
-	add)
-		if [ "${exists}" -eq 1 ]; then
-			warn "${rel}: 新增文件与上游撞名（need-review，禁止发布）"
-		else
-			ok "${rel}: add"
-		fi
-		;;
-	override)
-		if [ "${exists}" -ne 1 ]; then
-			bad "${rel}: 覆盖目标 upstream/${upath} 不存在"
-			continue
-		fi
-		actual="$(shasum -a 256 "${UP}/${upath}" 2>/dev/null | awk '{print $1}')"
-		if [ -z "${base}" ]; then
-			bad "${rel}: override 缺 base_sha256"
-		elif [ "${actual}" != "${base}" ]; then
-			if [ "${ALLOW_DRIFT}" -eq 1 ]; then
-				warn "${rel}: base 已漂移（允许漂移模式，产物不得发布）"
-			else
-				bad "${rel}: base 已漂移 upstream=${upath} 期望=${base} 实际=${actual}"
-			fi
-		else
-			ok "${rel}: override base 一致"
-		fi
-		;;
-	*)
-		bad "${rel}: 未知 kind=${kind}"
-		;;
-	esac
+	[ "$upath" = "$rel" ] || bad "$rel: upstream_path 与目标路径不一致"
+	[ "$kind" = add ] || bad "$rel: 覆盖包内文件必须通过 patches 校验基线"
 done < <(find "${ROOT_DIR}/overlay/files" -name '*.meta.json' | sort)
 
 echo "==> patch 层元数据"
@@ -88,12 +49,8 @@ for d in "${ROOT_DIR}"/patches/*/; do
 	ok "patches/${name}"
 done
 
-if [ "${ERR}" -ne 0 ]; then
-	printf '==> base 校验失败：%d 项（%d 告警）\n' "${ERR}" "${WARN}" >&2
-	exit 1
-fi
-if [ "${WARN}" -ne 0 ]; then
-	printf '==> base 校验有 %d 项告警，产物不得发布\n' "${WARN}" >&2
-	[ "${ALLOW_DRIFT}" -eq 1 ] || exit 1
+if [ "$ERR" -ne 0 ]; then
+    echo "==> base 校验失败：$ERR 项" >&2
+    exit 1
 fi
 echo "==> base 校验通过"
