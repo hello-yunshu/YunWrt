@@ -7,40 +7,80 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 cat >"$TMP/lock.json" <<'JSON'
-{"packages":{"mosdns":{"packageVersion":"5.3.4"},"luci-app-mosdns":{"packageVersion":"1.7.15"}}}
+{"packages":{
+  "mosdns":{"packageVersion":"5.3.4"},
+  "luci-app-mosdns":{"packageVersion":"1.7.15"},
+  "luci-app-cloudflare-ip":{"repository":"https://github.com/hello-yunshu/luci-app-cloudflare-ip.git","ref":"6d67f235a88203ce55eb79ce441385c9b50c97ae","packageVersion":"3.2.1"},
+  "cloudflare-ip-mark-exec":{"repository":"https://github.com/hello-yunshu/luci-app-cloudflare-ip.git","ref":"6d67f235a88203ce55eb79ce441385c9b50c97ae","packageVersion":"3.2.1"}
+}}
 JSON
-# Same shape, but without the two packages the readiness check looks for.
+# Same shape, but without the packages the readiness check looks for.
 cat >"$TMP/lock-old.json" <<'JSON'
 {"packages":{"luci-app-cloudflare-ip":{"packageVersion":"2.7.0"}}}
 JSON
+# CFI/Mark lock entries disagree on ref: must fail even when Mark is indexed.
+cat >"$TMP/lock-mismatch.json" <<'JSON'
+{"packages":{
+  "mosdns":{"packageVersion":"5.3.4"},
+  "luci-app-mosdns":{"packageVersion":"1.7.15"},
+  "luci-app-cloudflare-ip":{"repository":"https://github.com/hello-yunshu/luci-app-cloudflare-ip.git","ref":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","packageVersion":"3.2.1"},
+  "cloudflare-ip-mark-exec":{"repository":"https://github.com/hello-yunshu/luci-app-cloudflare-ip.git","ref":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","packageVersion":"3.2.1"}
+}}
+JSON
+# 25.12.7 index only has OpenWrt-Add kernel packages; 25.12.6 carries CFI/Mark.
+cat >"$TMP/index-25127.txt" <<'EOF'
+kmod-tcp-bbr3-6.12.122-r1.apk
+vmlinux-btf-6.12.122-r10.apk
+EOF
+cat >"$TMP/index-25126.txt" <<'EOF'
+luci-app-cloudflare-ip-3.2.1-r1.apk
+cloudflare-ip-mark-exec-3.2.1-r1.apk
+mosdns-5.3.4.apk
+EOF
+# Same index shape without any Mark package.
+cat >"$TMP/index-no-mark.txt" <<'EOF'
+luci-app-cloudflare-ip-3.2.1-r1.apk
+mosdns-5.3.4.apk
+EOF
+# Missing index file (curl fails, as with a 404 on packages.adb).
 printf '{"buildId":"111"}\n' >"$TMP/candidate-old.json"
 printf '{"buildId":"222"}\n' >"$TMP/candidate-new.json"
 
 run_case() {
-	local name="$1" expected="$2" lock="$3" candidate="$4" want="$5" rc=0
+	local name="$1" expected="$2" lock="$3" candidate="$4" indexes="$5" want="$6" expect_text="${7:-}" rc=0
 	set +e
 	FEED_READY_ATTEMPTS=1 FEED_READY_INTERVAL=0 \
 	FEED_EXPECTED_BUILD_ID="${expected}" \
 	FEED_READY_LOCK_URL="file://${lock}" \
 	FEED_READY_CANDIDATE_URL="file://${candidate}" \
+	FEED_READY_INDEX_URLS="${indexes}" \
 		bash "${ROOT}/scripts/build.sh" --check-feed >"${TMP}/out.log" 2>&1
 	rc=$?
 	set -e
 	if [ "${want}" = ok ] && [ "${rc}" -ne 0 ]; then
 		echo "FAIL ${name}: expected success, got rc=${rc}"
-		sed -n '1,6p' "${TMP}/out.log"
+		sed -n '1,8p' "${TMP}/out.log"
 		return 1
 	fi
 	if [ "${want}" = fail ] && [ "${rc}" -eq 0 ]; then
 		echo "FAIL ${name}: expected failure, got rc=0"
 		return 1
 	fi
+	if [ -n "${expect_text}" ] && ! grep -qF "${expect_text}" "${TMP}/out.log"; then
+		echo "FAIL ${name}: expected output containing '${expect_text}'"
+		sed -n '1,8p' "${TMP}/out.log"
+		return 1
+	fi
 	echo "PASS ${name} (rc=${rc})"
 }
 
-run_case "matching buildId" 222 "${TMP}/lock.json" "${TMP}/candidate-new.json" ok
-run_case "stale buildId is rejected" 222 "${TMP}/lock.json" "${TMP}/candidate-old.json" fail
-run_case "no expected buildId keeps legacy behaviour" "" "${TMP}/lock.json" "${TMP}/candidate-old.json" ok
-run_case "missing package keys still fail" "" "${TMP}/lock-old.json" "${TMP}/candidate-old.json" fail
+BOTH_INDEXES="file://${TMP}/index-25127.txt file://${TMP}/index-25126.txt"
+run_case "matching buildId + same-source CFI/Mark in 25.12.6 index" 222 "${TMP}/lock.json" "${TMP}/candidate-new.json" "${BOTH_INDEXES}" ok
+run_case "stale buildId is rejected" 222 "${TMP}/lock.json" "${TMP}/candidate-old.json" "${BOTH_INDEXES}" fail
+run_case "no expected buildId keeps legacy behaviour" "" "${TMP}/lock.json" "${TMP}/candidate-old.json" "${BOTH_INDEXES}" ok
+run_case "missing package keys still fail" "" "${TMP}/lock-old.json" "${TMP}/candidate-old.json" "${BOTH_INDEXES}" fail
+run_case "Mark missing from feed index fails" "" "${TMP}/lock.json" "${TMP}/candidate-new.json" "file://${TMP}/index-25127.txt file://${TMP}/index-no-mark.txt" fail "feed 未发布配套 Mark 包"
+run_case "missing Mark index file fails" "" "${TMP}/lock.json" "${TMP}/candidate-new.json" "file://${TMP}/index-missing.txt" fail "feed 未发布配套 Mark 包"
+run_case "CFI/Mark lock ref mismatch fails" "" "${TMP}/lock-mismatch.json" "${TMP}/candidate-new.json" "${BOTH_INDEXES}" fail "feed 未发布配套 Mark 包"
 
 echo "all feed-readiness fixtures passed"

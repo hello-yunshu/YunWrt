@@ -23,6 +23,9 @@ luci-nginx
 luci-compat
 luci-app-nginx-manager
 luci-app-cloudflare-ip
+# CFI 默认硬依赖：显式列出，让 ImageBuilder/清单核对在自有 feed 缺 Mark 包时直接失败，
+# 而不是依赖 apk 静默求解；Mark 由自有 feed 与 CFI 同源发布。
+cloudflare-ip-mark-exec
 luci-app-upnp-nat-relay
 # 性能管理器（D12）：只装 all 单包；旧拆分包名（performance-manager /
 # luci-app-performance-manager / performance-manager-rill / luci-i18n-performance-manager-zh-cn）

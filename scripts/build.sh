@@ -20,7 +20,8 @@ sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else sh
 # 依据是同上一次 Pages 部署一起发布的 source-lock.json（明文 JSON），它在就说明
 # 索引也是同一批——比解 apk 的 .adb 索引稳。
 check_feed_ready() {
-	local feed url candidate_url lock candidate pkg missing attempt attempts interval expected actual
+	local feed url candidate_url lock_file candidate pkg missing attempt attempts interval expected actual
+	local lock_json mark_version lock_check index_urls index_found index_tmp index_urls_from_configurations
 	feed="$(grep -v '^[[:space:]]*#' "${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
 		awk 'NF' | head -1)"
 	expected="${FEED_EXPECTED_BUILD_ID:-}"
@@ -34,14 +35,90 @@ check_feed_ready() {
 	candidate_url="${FEED_READY_CANDIDATE_URL:-${url%/source-lock.json}/candidate.json}"
 	attempts="${FEED_READY_ATTEMPTS:-15}"
 	interval="${FEED_READY_INTERVAL:-2}"
+	# Feed indexes to probe for the actual Mark package. In production, probe
+	# every repository configured on the device (25.12.7 first, then 25.12.6);
+	# a package published in either configured feed is installable.
+	index_urls_from_configurations="$(grep -v '^[[:space:]]*#' "${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
+		awk 'NF' | tr '\n' ' ')"
+	if [ -n "${FEED_READY_INDEX_URLS:-}" ]; then
+		index_urls="${FEED_READY_INDEX_URLS}"
+	elif [ -n "${FEED_READY_INDEX_URL:-}" ]; then
+		index_urls="${FEED_READY_INDEX_URL}"
+	else
+		index_urls="${index_urls_from_configurations}"
+	fi
+	lock_file="$(mktemp -t yunwrt-feed-lock-XXXXXX)"
+	index_tmp="$(mktemp -t yunwrt-feed-index-XXXXXX)"
+	# shellcheck disable=SC2064
+	trap "rm -f '${lock_file}' '${index_tmp}'" RETURN
 	attempt=1
 	while :; do
 		missing=""
-		lock="$(curl -fsSL --connect-timeout 5 --max-time 10 --retry 1 --retry-delay 1 "${url}" || true)"
-		if [ -n "${lock}" ]; then
+		: > "${lock_file}"
+		curl -fsSL --connect-timeout 5 --max-time 10 --retry 1 --retry-delay 1 "${url}" -o "${lock_file}" || : > "${lock_file}"
+		if [ -s "${lock_file}" ]; then
+			lock_json="$(cat "${lock_file}")"
+			# 1) Keep the mosdns gate: both patched packages must be published.
 			for pkg in mosdns luci-app-mosdns; do
-				printf '%s' "${lock}" | grep -q "\"${pkg}\"" || missing="${missing} ${pkg}"
+				printf '%s' "${lock_json}" | grep -q "\"${pkg}\"" || missing="${missing} ${pkg}"
 			done
+			# 2) CFI and its hard dependency must be locked to the same source
+			#    commit/version; a mixed lock must never be assembled.
+			lock_check="$(python3 - "${lock_file}" <<'PY'
+import json, sys
+from pathlib import Path
+try:
+    data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+except Exception:
+    print("lock-invalid")
+    raise SystemExit(0)
+packages = data.get("packages", {})
+cfi = packages.get("luci-app-cloudflare-ip")
+mark = packages.get("cloudflare-ip-mark-exec")
+if not isinstance(cfi, dict) or not isinstance(mark, dict):
+    print("missing-cfi-mark")
+    raise SystemExit(0)
+def repo(value):
+    return str(value or "").removesuffix(".git").rstrip("/")
+problems = []
+if repo(cfi.get("repository")) != repo(mark.get("repository")):
+    problems.append("repository")
+if cfi.get("ref") != mark.get("ref"):
+    problems.append("ref")
+if cfi.get("packageVersion") != mark.get("packageVersion"):
+    problems.append("packageVersion")
+if problems:
+    print("mismatch:" + ",".join(problems))
+else:
+    print("ok:%s" % mark.get("packageVersion", ""))
+PY
+)"
+			case "${lock_check}" in
+			ok:*)
+				mark_version="${lock_check#ok:}"
+				;;
+			*)
+				missing="${missing} CFI/Mark同源锁(${lock_check:-lock-invalid})"
+				mark_version=""
+				;;
+			esac
+			# 3) Probe the configured apk repository indexes rather than trusting
+			#    only keys in source-lock.json. Mark must actually be published
+			#    for x86_64 in at least one configured feed.
+			if [ -z "${missing}" ]; then
+				index_found=""
+				for index_url in ${index_urls}; do
+					: > "${index_tmp}"
+					if curl -fsSL --connect-timeout 5 --max-time 15 --retry 1 --retry-delay 1 "${index_url}" -o "${index_tmp}" 2>/dev/null && [ -s "${index_tmp}" ]; then
+						if grep -aqF "cloudflare-ip-mark-exec" "${index_tmp}" \
+							&& { [ -z "${mark_version}" ] || grep -aqF "${mark_version}" "${index_tmp}"; }; then
+							index_found="yes"
+							break
+						fi
+					fi
+				done
+				[ -n "${index_found}" ] || missing="${missing} cloudflare-ip-mark-exec(x86_64 feed index)"
+			fi
 			# source-lock.json 自引入 mosdns 起就固定带这两个键，CDN 还在返回旧
 			# 副本时键检查也会通过。dispatch 触发时用它 payload 里的
 			# feed_run_id 对齐线上 candidate.json 的 buildId，才能证明这次部署
@@ -57,16 +134,24 @@ check_feed_ready() {
 			[ -z "${missing}" ] && break
 		fi
 		if [ "${attempt}" -ge "${attempts}" ]; then
-			if [ -z "${lock}" ]; then
+			if [ ! -s "${lock_file}" ]; then
 				die "取不到 feed 的 source-lock.json：${url}（已重试 ${attempts} 次）"
 			fi
-			die "线上 feed 还没发布配套版（缺${missing}，已重试 ${attempts} 次）：继续构建只会装到 OpenWrt-Add 的无补丁 mosdns。
+			case "${missing}" in
+			*cloudflare-ip-mark-exec*|*CFI/Mark*)
+				die "feed 未发布配套 Mark 包（缺${missing}，已重试 ${attempts} 次）：CFI 的硬依赖 cloudflare-ip-mark-exec 必须与 luci-app-cloudflare-ip 同源发布并出现在当前配置的 x86_64 feed 索引中。
       等 yun-openwrt-packages 的 feed 流水线部署完成（Pages 部署成功）再重跑，别在这里绕。"
+				;;
+			*)
+				die "线上 feed 还没发布配套版（缺${missing}，已重试 ${attempts} 次）：继续构建只会装到 OpenWrt-Add 的无补丁 mosdns。
+      等 yun-openwrt-packages 的 feed 流水线部署完成（Pages 部署成功）再重跑，别在这里绕。"
+				;;
+			esac
 		fi
 		attempt=$((attempt + 1))
 		sleep "${interval}"
 	done
-	echo "    feed 已带 mosdns / luci-app-mosdns（${url}${expected:+，buildId=${expected}}）"
+	echo "    feed 已带 mosdns / luci-app-mosdns 以及同源 CFI / Mark（${url}${expected:+，buildId=${expected}}）"
 }
 
 # 供 CI 在 repository_dispatch 触发时先探测：只读线上 feed，不做任何本地准备。
@@ -316,6 +401,13 @@ for p in ${EXPECTED}; do
 	grep -qE "${pattern}" "${MANIFEST}" || missing="${missing} ${p}"
 done
 [ -z "${missing}" ] || die "manifest 中缺少：${missing}"
+
+# CFI 的硬依赖核对：只要镜像里安装了 luci-app-cloudflare-ip，manifest 必须
+# 显式包含 cloudflare-ip-mark-exec，不能依赖 apk 静默求解或只看显式清单。
+if grep -qE '^luci-app-cloudflare-ip - ' "${MANIFEST}"; then
+	grep -qE '^cloudflare-ip-mark-exec - ' "${MANIFEST}" ||
+		die "manifest 中 luci-app-cloudflare-ip 已安装但缺少硬依赖 cloudflare-ip-mark-exec"
+fi
 
 # 反向核对：显式移除的包（-pkg）必须真的不在 manifest 里。只从 EXPECTED 里划掉
 # 不算验证——上游一旦不认 `-` 语法，这些包会静默留在镜像里。
