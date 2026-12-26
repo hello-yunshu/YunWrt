@@ -45,6 +45,28 @@ EOF
 # Missing index file (curl fails, as with a 404 on packages.adb).
 printf '{"buildId":"111"}\n' >"$TMP/candidate-old.json"
 printf '{"buildId":"222"}\n' >"$TMP/candidate-new.json"
+# Real OpenWrt 25.12 feed indexes are apk v3 binary ADB files (ADBd...), not
+# plaintext; package names are not greppable. Availability is confirmed from
+# the candidate.json qualificationLevels published with the same Pages deploy.
+mkdir -p "$TMP/adb/25.12.7/x86_64" "$TMP/adb/25.12.6/x86_64"
+printf 'ADBd\205\131\013\164\024\125\232\056\110\310\203' >"$TMP/adb/25.12.7/x86_64/packages.adb"
+printf 'ADBd\205\131\013\164\024\125\232\056\110\310\203' >"$TMP/adb/25.12.6/x86_64/packages.adb"
+cat >"$TMP/candidate-adb.json" <<'JSON'
+{"buildId":"222","qualificationLevels":[
+  {"package":"cloudflare-ip-mark-exec","openwrtVersion":"25.12.7","packageArch":"x86_64","level":"unsupported","runtimeCheck":"not-applicable"},
+  {"package":"cloudflare-ip-mark-exec","openwrtVersion":"25.12.6","packageArch":"x86_64","level":"build-verified","runtimeCheck":"pending"}
+]}
+JSON
+cat >"$TMP/candidate-adb-no-mark.json" <<'JSON'
+{"buildId":"222","qualificationLevels":[
+  {"package":"cloudflare-ip-mark-exec","openwrtVersion":"25.12.7","packageArch":"x86_64","level":"unsupported","runtimeCheck":"not-applicable"}
+]}
+JSON
+cat >"$TMP/candidate-adb-unqualified.json" <<'JSON'
+{"buildId":"222","qualificationLevels":[
+  {"package":"cloudflare-ip-mark-exec","openwrtVersion":"25.12.6","packageArch":"x86_64","level":"pending","runtimeCheck":"pending"}
+]}
+JSON
 
 run_case() {
 	local name="$1" expected="$2" lock="$3" candidate="$4" indexes="$5" want="$6" expect_text="${7:-}" rc=0
@@ -82,5 +104,11 @@ run_case "missing package keys still fail" "" "${TMP}/lock-old.json" "${TMP}/can
 run_case "Mark missing from feed index fails" "" "${TMP}/lock.json" "${TMP}/candidate-new.json" "file://${TMP}/index-25127.txt file://${TMP}/index-no-mark.txt" fail "feed 未发布配套 Mark 包"
 run_case "missing Mark index file fails" "" "${TMP}/lock.json" "${TMP}/candidate-new.json" "file://${TMP}/index-missing.txt" fail "feed 未发布配套 Mark 包"
 run_case "CFI/Mark lock ref mismatch fails" "" "${TMP}/lock-mismatch.json" "${TMP}/candidate-new.json" "${BOTH_INDEXES}" fail "feed 未发布配套 Mark 包"
+
+ADB_INDEXES="file://${TMP}/adb/25.12.7/x86_64/packages.adb file://${TMP}/adb/25.12.6/x86_64/packages.adb"
+run_case "binary ADB index + candidate build-verified cell passes" "" "${TMP}/lock.json" "${TMP}/candidate-adb.json" "${ADB_INDEXES}" ok
+run_case "binary ADB index + matching buildId passes" 222 "${TMP}/lock.json" "${TMP}/candidate-adb.json" "${ADB_INDEXES}" ok
+run_case "binary ADB index without candidate mark cell fails" "" "${TMP}/lock.json" "${TMP}/candidate-adb-no-mark.json" "${ADB_INDEXES}" fail "feed 未发布配套 Mark 包"
+run_case "binary ADB index with unqualified cell fails" "" "${TMP}/lock.json" "${TMP}/candidate-adb-unqualified.json" "${ADB_INDEXES}" fail "feed 未发布配套 Mark 包"
 
 echo "all feed-readiness fixtures passed"

@@ -20,8 +20,8 @@ sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else sh
 # 依据是同上一次 Pages 部署一起发布的 source-lock.json（明文 JSON），它在就说明
 # 索引也是同一批——比解 apk 的 .adb 索引稳。
 check_feed_ready() {
-	local feed url candidate_url lock_file candidate pkg missing attempt attempts interval expected actual
-	local lock_json mark_version lock_check index_urls index_found index_tmp index_urls_from_configurations
+	local feed url candidate_url lock_file candidate candidate_file pkg missing attempt attempts interval expected actual
+	local lock_json mark_version lock_check index_urls index_found index_tmp index_urls_from_configurations probe probe_file
 	feed="$(grep -v '^[[:space:]]*#' "${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
 		awk 'NF' | head -1)"
 	expected="${FEED_EXPECTED_BUILD_ID:-}"
@@ -48,14 +48,18 @@ check_feed_ready() {
 		index_urls="${index_urls_from_configurations}"
 	fi
 	lock_file="$(mktemp -t yunwrt-feed-lock-XXXXXX)"
+	candidate_file="$(mktemp -t yunwrt-feed-candidate-XXXXXX)"
 	index_tmp="$(mktemp -t yunwrt-feed-index-XXXXXX)"
+	probe_file="$(mktemp -t yunwrt-feed-probe-XXXXXX)"
 	# shellcheck disable=SC2064
-	trap "rm -f '${lock_file}' '${index_tmp}'" RETURN
+	trap "rm -f '${lock_file}' '${candidate_file}' '${index_tmp}' '${probe_file}'" RETURN
 	attempt=1
 	while :; do
 		missing=""
 		: > "${lock_file}"
+		: > "${candidate_file}"
 		curl -fsSL --connect-timeout 5 --max-time 10 --retry 1 --retry-delay 1 "${url}" -o "${lock_file}" || : > "${lock_file}"
+		curl -fsSL --connect-timeout 5 --max-time 10 --retry 1 --retry-delay 1 "${candidate_url}" -o "${candidate_file}" || : > "${candidate_file}"
 		if [ -s "${lock_file}" ]; then
 			lock_json="$(cat "${lock_file}")"
 			# 1) Keep the mosdns gate: both patched packages must be published.
@@ -105,16 +109,58 @@ PY
 			# 3) Probe the configured apk repository indexes rather than trusting
 			#    only keys in source-lock.json. Mark must actually be published
 			#    for x86_64 in at least one configured feed.
+			#    OpenWrt 25.12 的 packages.adb 是 apk v3 二进制 ADB 索引（非明文，
+			#    不能用 grep 搜包名）；明文/旧格式索引直接匹配，二进制索引则用同一次
+			#    Pages 部署发布的 candidate.json qualificationLevels 校验该
+			#    version/arch 已通过构建验证。
 			if [ -z "${missing}" ]; then
 				index_found=""
 				for index_url in ${index_urls}; do
 					: > "${index_tmp}"
 					if curl -fsSL --connect-timeout 5 --max-time 15 --retry 1 --retry-delay 1 "${index_url}" -o "${index_tmp}" 2>/dev/null && [ -s "${index_tmp}" ]; then
-						if grep -aqF "cloudflare-ip-mark-exec" "${index_tmp}" \
-							&& { [ -z "${mark_version}" ] || grep -aqF "${mark_version}" "${index_tmp}"; }; then
+						: > "${probe_file}"
+						python3 - "${index_tmp}" "${candidate_file}" "${index_url}" "${mark_version}" > "${probe_file}" 2>/dev/null <<'PY' || true
+import json, pathlib, re, sys
+idx_path, cand_path, url, mark_version = sys.argv[1:5]
+raw = pathlib.Path(idx_path).read_bytes()
+name = b"cloudflare-ip-mark-exec"
+# 1) 明文索引（测试夹具或旧格式）：直接匹配包名与版本。
+if name in raw:
+    if not mark_version or mark_version.encode() in raw:
+        print("plaintext-index")
+    else:
+        print("plaintext-version-mismatch")
+    raise SystemExit(0)
+# 2) apk v3 二进制 ADB 索引：从同次部署的 candidate.json 检查该 cell。
+m = re.search(r"/([0-9]+\.[0-9]+\.[0-9]+)/([^/]+)/packages\.adb$", url)
+if not m:
+    print("unparseable-index-url")
+    raise SystemExit(0)
+version, arch = m.group(1), m.group(2)
+try:
+    cand = json.loads(pathlib.Path(cand_path).read_text(encoding="utf-8"))
+except Exception:
+    print("candidate-unavailable")
+    raise SystemExit(0)
+qualified = {"build-verified", "build-install-qualified", "device-runtime-qualified"}
+for row in cand.get("qualificationLevels", []):
+    if (
+        row.get("package") == "cloudflare-ip-mark-exec"
+        and row.get("openwrtVersion") == version
+        and row.get("packageArch") == arch
+        and row.get("level") in qualified
+    ):
+        print("candidate:%s" % row.get("level"))
+        raise SystemExit(0)
+print("candidate-no-mark-cell")
+PY
+						probe="$(cat "${probe_file}")"
+						case "${probe}" in
+						plaintext-index|candidate:*)
 							index_found="yes"
 							break
-						fi
+							;;
+						esac
 					fi
 				done
 				[ -n "${index_found}" ] || missing="${missing} cloudflare-ip-mark-exec(x86_64 feed index)"
@@ -124,7 +170,7 @@ PY
 			# feed_run_id 对齐线上 candidate.json 的 buildId，才能证明这次部署
 			# 真的已经生效；没有期望值时保持旧行为（手动/定时触发）。
 			if [ -z "${missing}" ] && [ -n "${expected}" ]; then
-				candidate="$(curl -fsSL --connect-timeout 5 --max-time 10 --retry 1 --retry-delay 1 "${candidate_url}" || true)"
+				candidate="$(cat "${candidate_file}")"
 				actual=""
 				if [ -n "${candidate}" ]; then
 					actual="$(printf '%s' "${candidate}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("buildId", ""))' 2>/dev/null || true)"
