@@ -28,7 +28,8 @@ luci-app-cloudflare-ip
 cloudflare-ip-mark-exec
 luci-app-upnp-nat-relay
 # 性能管理器（D12）：只装 all 单包；旧拆分包名（performance-manager /
-# luci-app-performance-manager / performance-manager-rill / luci-i18n-performance-manager-zh-cn）
+# luci-app-performance-manager / performance-manager-rill /
+# performance-manager-loopback-endpoint / luci-i18n-performance-manager-zh-cn）
 # 与它 CONFLICTS，见 check-packages.sh 冻结线。rill-runtime 与 rill-runtime-manager
 # 是硬依赖，由 apk 从自有 feed 自动带入，不在此清单重复声明。
 luci-app-performance-manager-all

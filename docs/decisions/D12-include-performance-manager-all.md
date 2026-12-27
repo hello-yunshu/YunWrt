@@ -22,4 +22,5 @@
 
 - 镜像内 PM 以 all 单包交付：Core + LuCI + ACL/menu + 简体中文 + Rill glue + 升级保留规则；`/usr/bin/rill-runtime` 由共享 `rill-runtime` 包提供，PM 不捆绑 Runtime 二进制。
 - 与 CFI 共用同一 `rill-runtime`，避免 Preview/Stable 双通道互斥问题（旧 `rill-runtime-preview` 仍在冻结线内）。
+- 2026-12-28：PM 主分支已将原五个包收敛为单一 `luci-app-performance-manager-all`，loopback endpoint 内置主包并声明与全部旧拆分包名冲突；YunWrt 仍只安装 all 单包，冻结线补充封禁 `performance-manager-loopback-endpoint`，feed 构建同步暂存 loopback endpoint 数据文件。
 - apk 依赖解析自动带入 `rill-runtime`、`rill-runtime-manager`；manifest 核对只断言请求包，自动依赖由 ImageBuilder 负责。
