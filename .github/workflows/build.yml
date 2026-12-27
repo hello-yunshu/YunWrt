@@ -25,7 +25,15 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64
+          - armsr-armv8
+          - rockchip-armv8
+          - mediatek-filogic
     steps:
       # checkout 内部会跑 git init；不设默认分支名的话每次都会打一串 hint
       - name: 设定 git 默认分支名
@@ -44,7 +52,7 @@ jobs:
           FEED_EXPECTED_BUILD_ID: ${{ github.event.client_payload.feed_run_id }}
         run: |
           set -euo pipefail
-          if [ "${EVENT_NAME}" = repository_dispatch ] && ! bash scripts/build.sh --check-feed; then
+          if [ "${EVENT_NAME}" = repository_dispatch ] && ! bash scripts/build.sh --check-feed --target "${{ matrix.target }}"; then
             echo "FEED_READY=false" >> "$GITHUB_ENV"
             echo "::notice::线上 feed 尚未带上配套包，跳过本次构建，等待下一次 feed 发布"
           else
@@ -61,13 +69,13 @@ jobs:
 
       - name: 构建
         if: env.FEED_READY != 'false'
-        run: bash scripts/build.sh
+        run: bash scripts/build.sh --target "${{ matrix.target }}"
 
       - name: 产物
         if: env.FEED_READY != 'false'
         uses: actions/upload-artifact@v7
         with:
-          name: yunwrt-image
+          name: yunwrt-image-${{ matrix.target }}
           path: |
             build/artifact/*
             build-log/*.json
@@ -81,27 +89,31 @@ jobs:
           ver="$(jq -r '.openwrt_version' "${log}")"
           kernel="$(jq -r '.kernel_version // "unknown"' "${log}")"
           [ -n "${ver}" ] && [ "${ver}" != "null" ]
+          source scripts/target-env.sh
+          load_target_env "${{ matrix.target }}"
           echo "OPENWRT_VERSION=${ver}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG_PREFIX=${RELEASE_TAG_PREFIX}" >> "$GITHUB_ENV"
           build_sha="${GITHUB_SHA:-$(git rev-parse HEAD)}"
           server="${GITHUB_SERVER_URL:-https://github.com}"
           repo="${GITHUB_REPOSITORY:-hello-yunshu/YunWrt}"
           run_id="${GITHUB_RUN_ID:-local}"
-          body="${RUNNER_TEMP:-/tmp}/yunwrt-release-body.md"
-          cd build/artifact
-          sha256sum YunWrt-*.img.gz YunWrt-*.vhdx.gz > "YunWrt-${ver}.sha256sum"
-          cat "YunWrt-${ver}.sha256sum"
+          body="${RUNNER_TEMP:-/tmp}/yunwrt-release-body-${YUNWRT_TARGET_ID}.md"
+          checksum="$(find build/artifact -maxdepth 1 -name "YunWrt-*${ver}*.sha256sum" | head -1)"
+          [ -n "${checksum}" ] || { echo "找不到校验和文件" >&2; exit 1; }
+          cat "${checksum}"
           {
-            echo "## YunWrt ${ver} (x86_64)"
+            echo "## YunWrt ${YUNWRT_TARGET_ID} ${ver}"
             echo
+            echo "- 目标架构: \`${PACKAGE_ARCH}\`（\`${OPENWRT_TARGET}/${OPENWRT_SUBTARGET}\`）"
             echo "- 构建 commit: [\`${build_sha}\`](${server}/${repo}/commit/${build_sha})"
             echo "- 构建 run: [#${run_id}](${server}/${repo}/actions/runs/${run_id})"
             echo "- OpenWrt 版本: \`${ver}\`"
             echo "- 内核版本: \`${kernel}\`"
             echo
-            echo "### 校验和（\`YunWrt-${ver}.sha256sum\`）"
+            echo "### 校验和（\`$(basename "${checksum}")\`）"
             echo
             echo '```text'
-            cat "YunWrt-${ver}.sha256sum"
+            cat "${checksum}"
             echo '```'
           } > "${body}"
           echo "RELEASE_BODY_FILE=${body}" >> "$GITHUB_ENV"
@@ -112,8 +124,8 @@ jobs:
         if: github.ref == 'refs/heads/main' && env.FEED_READY != 'false'
         uses: ncipollo/release-action@v1.21.0
         with:
-          name: YunWrt-${{ env.OPENWRT_VERSION }}
-          tag: X86-${{ env.OPENWRT_VERSION }}
+          name: YunWrt-${{ matrix.target }}-${{ env.OPENWRT_VERSION }}
+          tag: ${{ env.RELEASE_TAG_PREFIX }}-${{ env.OPENWRT_VERSION }}
           bodyFile: ${{ env.RELEASE_BODY_FILE }}
           allowUpdates: true
           removeArtifacts: true
@@ -121,4 +133,4 @@ jobs:
           updateOnlyUnreleased: false
           prerelease: false
           token: ${{ secrets.GITHUB_TOKEN }}
-          artifacts: build/artifact/*.img.gz,build/artifact/*.vhdx.gz,build/artifact/*.sha256sum
+          artifacts: build/artifact/*.img.gz,build/artifact/*.vhdx.gz,build/artifact/*.bin,build/artifact/*.sha256sum

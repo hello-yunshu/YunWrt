@@ -1,0 +1,6 @@
+{
+  "kind": "add",
+  "upstream_path": "etc/uci-defaults/98-yunwrt-lan-ip",
+  "reason": "非 x86 目标首次启动把默认 LAN 192.168.1.1 统一到 192.168.2.1，已有配置不覆盖。",
+  "owner": "yunwrt"
+}

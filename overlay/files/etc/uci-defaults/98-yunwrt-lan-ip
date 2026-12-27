@@ -1,0 +1,14 @@
+#!/bin/sh
+# 非 x86 目标首次启动：把 OpenWrt 默认 LAN 192.168.1.1 统一到 YunWrt 的 192.168.2.1。
+# 仅在首次配置时运行（uci-defaults 成功后自删除）；已有非默认配置（用户或板级定制）保持不动。
+[ -f /etc/config/network ] || exit 0
+. /lib/functions.sh
+config_load network
+config_get lan_exists lan || exit 0
+config_get cur lan ipaddr
+[ -n "$cur" ] || exit 0
+[ "$cur" = "192.168.1.1" ] || exit 0
+uci -q set network.lan.ipaddr='192.168.2.1' || exit 1
+uci -q commit network || exit 1
+got="$(uci -q get network.lan.ipaddr)"
+[ "$got" = "192.168.2.1" ] || exit 1

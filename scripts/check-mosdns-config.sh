@@ -62,14 +62,14 @@ fi
 
 echo "==> 镜像层：build/ 的 rootfs"
 
-# build/ 下有两个 root-x86（target-x86_64_musl 与 target-x86_64-musl），只有一个
+# build/ 下有两个 root-*（target-x86_64_musl 与 target-x86_64-musl），只有一个
 # 是 prepare_rootfs 真正处理过的。挑那个带 etc/ 的，否则会对着空目录报一堆假失败。
 rootfs=""
 while IFS= read -r d; do
 	[ -d "${d}/etc" ] || continue
 	rootfs="${d}"
 	break
-done < <(find "${ROOT_DIR}/build" -type d -path '*/build_dir/*/root-x86' 2>/dev/null | sort)
+done < <(find "${ROOT_DIR}/build" -type d -path '*/build_dir/*/root-*' 2>/dev/null | sort)
 
 if [ -z "${rootfs}" ]; then
 	note "没有 build/ 的 rootfs（尚未 assemble/构建），跳过镜像层检查"

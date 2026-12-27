@@ -20,8 +20,8 @@ die() { printf '  FAIL %s\n' "$*" >&2; ERR=$((ERR + 1)); }
 ok() { printf '  ok  %s\n' "$*"; }
 
 # ImageBuilder 组装出的 rootfs 就是打进镜像的内容
-watchdog="$(find "${ROOT_DIR}/build" -path '*/build_dir/*/root-x86/usr/share/openclash/openclash_watchdog.sh' -type f 2>/dev/null | head -1)"
-manifest="$(find "${ROOT_DIR}/build" -path '*/bin/targets/x86/64/*.manifest' -type f 2>/dev/null | head -1)"
+watchdog="$(find "${ROOT_DIR}/build" -path '*/build_dir/*/root-*/usr/share/openclash/openclash_watchdog.sh' -type f 2>/dev/null | head -1)"
+manifest="$(find "${ROOT_DIR}/build" -path '*/bin/targets/*/*/*.manifest' -type f 2>/dev/null | head -1)"
 
 if [ -z "${watchdog}" ]; then
 	die "镜像 rootfs 里没有 openclash_watchdog.sh：luci-app-openclash 没进镜像或构建没跑完"

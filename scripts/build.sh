@@ -6,10 +6,32 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 SHA="$(git -C "${ROOT_DIR}" rev-parse HEAD)"
 IB_LOG="$(mktemp -t yunwrt-ib-XXXXXX)"
-LOG_JSON="${ROOT_DIR}/build-log/${TS}-${SHA:0:7}.json"
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+
+# 多 target 入口：--target <id> 或环境变量 YUNWRT_TARGET，默认 x86_64。
+CLI_TARGET=""
+CLI_CHECK_FEED=0
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--check-feed) CLI_CHECK_FEED=1; shift ;;
+	--target) [ "$#" -ge 2 ] || die "--target 需要 target id"; CLI_TARGET="$2"; shift 2 ;;
+	--target=*) CLI_TARGET="${1#*=}"; shift ;;
+	*) die "未知参数：$1" ;;
+	esac
+done
+# shellcheck disable=SC1091
+source "${ROOT_DIR}/scripts/target-env.sh"
+load_target_env "${CLI_TARGET:-${YUNWRT_TARGET:-x86_64}}" || exit 1
+LOG_JSON="${ROOT_DIR}/build-log/${TS}-${SHA:0:7}-${YUNWRT_TARGET_ID}.json"
+
+# 当前 target 的自有 feed 地址（x86 原样，其他架构替换 URL 中的架构段）。
+feed_list_urls() {
+	sed "s#/x86_64/packages.adb#/${PACKAGE_ARCH}/packages.adb#g" \
+		"${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
+		grep -v '^[[:space:]]*#' | awk 'NF'
+}
 
 # 自有 feed 的 mosdns/luci-app-mosdns 是后加的，而 feed 走 Pages 部署，跟本仓库的
 # 提交不是同一个节奏：本仓库先跑、feed 流水线后部署完，这段空窗期里 apk 只能看到
@@ -22,8 +44,7 @@ sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else sh
 check_feed_ready() {
 	local feed url candidate_url lock_file candidate candidate_file pkg missing attempt attempts interval expected actual
 	local lock_json mark_version lock_check index_urls index_found index_tmp index_urls_from_configurations probe probe_file
-	feed="$(grep -v '^[[:space:]]*#' "${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
-		awk 'NF' | head -1)"
+	feed="$(feed_list_urls | head -1)"
 	expected="${FEED_EXPECTED_BUILD_ID:-}"
 	# .../<版本>/<arch>/packages.adb -> .../source-lock.json
 	if [ -n "${FEED_READY_LOCK_URL:-}" ]; then
@@ -38,8 +59,7 @@ check_feed_ready() {
 	# Feed indexes to probe for the actual Mark package. In production, probe
 	# every repository configured on the device (25.12.7 first, then 25.12.6);
 	# a package published in either configured feed is installable.
-	index_urls_from_configurations="$(grep -v '^[[:space:]]*#' "${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
-		awk 'NF' | tr '\n' ' ')"
+	index_urls_from_configurations="$(feed_list_urls | tr '\n' ' ')"
 	if [ -n "${FEED_READY_INDEX_URLS:-}" ]; then
 		index_urls="${FEED_READY_INDEX_URLS}"
 	elif [ -n "${FEED_READY_INDEX_URL:-}" ]; then
@@ -108,7 +128,7 @@ PY
 			esac
 			# 3) Probe the configured apk repository indexes rather than trusting
 			#    only keys in source-lock.json. Mark must actually be published
-			#    for x86_64 in at least one configured feed.
+			#    for this target's PACKAGE_ARCH in at least one configured feed.
 			#    OpenWrt 25.12 的 packages.adb 是 apk v3 二进制 ADB 索引（非明文，
 			#    不能用 grep 搜包名）；明文/旧格式索引直接匹配，二进制索引则用同一次
 			#    Pages 部署发布的 candidate.json qualificationLevels 校验该
@@ -163,7 +183,7 @@ PY
 						esac
 					fi
 				done
-				[ -n "${index_found}" ] || missing="${missing} cloudflare-ip-mark-exec(x86_64 feed index)"
+				[ -n "${index_found}" ] || missing="${missing} cloudflare-ip-mark-exec(${PACKAGE_ARCH} feed index)"
 			fi
 			# source-lock.json 自引入 mosdns 起就固定带这两个键，CDN 还在返回旧
 			# 副本时键检查也会通过。dispatch 触发时用它 payload 里的
@@ -185,7 +205,7 @@ PY
 			fi
 			case "${missing}" in
 			*cloudflare-ip-mark-exec*|*CFI/Mark*)
-				die "feed 未发布配套 Mark 包（缺${missing}，已重试 ${attempts} 次）：CFI 的硬依赖 cloudflare-ip-mark-exec 必须与 luci-app-cloudflare-ip 同源发布并出现在当前配置的 x86_64 feed 索引中。
+				die "feed 未发布配套 Mark 包（缺${missing}，已重试 ${attempts} 次）：CFI 的硬依赖 cloudflare-ip-mark-exec 必须与 luci-app-cloudflare-ip 同源发布并出现在当前配置的 ${PACKAGE_ARCH} feed 索引中。
       等 yun-openwrt-packages 的 feed 流水线部署完成（Pages 部署成功）再重跑，别在这里绕。"
 				;;
 			*)
@@ -201,16 +221,16 @@ PY
 }
 
 # 供 CI 在 repository_dispatch 触发时先探测：只读线上 feed，不做任何本地准备。
-if [ "${1:-}" = "--check-feed" ]; then
+if [ "${CLI_CHECK_FEED}" -eq 1 ]; then
 	check_feed_ready
 	exit 0
 fi
 
 mkdir -p "${ROOT_DIR}/build-log"
-echo "==> 1/7 校验本地构建配置"
+echo "==> 1/7 校验本地构建配置（target=${YUNWRT_TARGET_ID} arch=${PACKAGE_ARCH}）"
 series="$(cat "${ROOT_DIR}/profiles/series")"
 [[ "$series" =~ ^[0-9]+\.[0-9]+$ ]] || die "版本线无效"
-for profile in common x86_64; do
+for profile in ${PACKAGE_PROFILES}; do
     [ -s "${ROOT_DIR}/profiles/packages.$profile" ] || die "缺少包清单 $profile"
 done
 
@@ -236,14 +256,14 @@ prepare_imagebuilder() {
 		grep -E "^${series//./\\.}\.[0-9]+$" | sort -V | tail -1)"
 	[ -n "${VERSION_UP}" ] || die "无法解析 ${series} 系列的最新 release"
 
-	work="${ROOT_DIR}/build/build_x86_64_generic"
-	ib_name="openwrt-imagebuilder-${VERSION_UP}-x86-64.Linux-x86_64"
+	work="${ROOT_DIR}/build/build_${YUNWRT_TARGET_ID//-/_}"
+	ib_name="openwrt-imagebuilder-${VERSION_UP}-${SDK_PREFIX}.Linux-x86_64"
 	ib_dir="${work}/${ib_name}"
 	if [ ! -d "${ib_dir}" ]; then
 		mkdir -p "${work}"
 		tarball="${work}/${ib_name}.tar.zst"
 		curl -fsSL --retry 3 --retry-delay 2 -o "${tarball}" \
-			"https://downloads.openwrt.org/releases/${VERSION_UP}/targets/x86/64/${ib_name}.tar.zst" ||
+			"https://downloads.openwrt.org/releases/${VERSION_UP}/targets/${OPENWRT_TARGET}/${OPENWRT_SUBTARGET}/${ib_name}.tar.zst" ||
 			die "ImageBuilder 下载失败：${VERSION_UP}"
 		tar --zstd -xf "${tarball}" -C "${work}" || die "ImageBuilder 解包失败"
 		rm -f "${tarball}"
@@ -254,6 +274,8 @@ prepare_imagebuilder() {
 	# 布局不同会让 platform_check_image 判定「layout changed」→ get_image_dd 整盘写，
 	# 而新镜像 p1 只剩 16 MiB，platform_copy_config 写不进配置包且 do_stage2 不查返回值。
 	# ImageBuilder 没有 KERNEL_PARTSIZE 的 make 变量映射，只能写进解包后的 .config。
+	# 分区几何与 GRUB 模板修补只适用于 x86/64 combined-efi 镜像。
+	if [ "${APPLY_X86_GRUB}" = "1" ]; then
 	[ -f "${ib_dir}/.config" ] || die "预置失败：${ib_dir}/.config 不存在"
 	set_ib_config() {
 		local key="$1" val="$2" file="${ib_dir}/.config"
@@ -266,19 +288,11 @@ prepare_imagebuilder() {
 		fi
 		grep -qx "${key}=${val}" "$file" || die "写入 ${key}=${val} 失败"
 	}
-	set_ib_config CONFIG_TARGET_KERNEL_PARTSIZE 64
-	set_ib_config CONFIG_TARGET_ROOTFS_PARTSIZE 1024
-
 	# p1 里的 grub.cfg 必须与设备原版逐字段一致：sysupgrade 会整块重写 p1，
 	# 镜像那份会直接顶掉现网（title/yunshu、timeout=0、无 console=、mitigations=off）。
 	# .config 只能给 title/timeout/bootopts；CONFIG_GRUB_CONSOLE=y 是保住
 	# 「terminal_input console serial」的必要条件，但它会无条件往内核 cmdline 塞
 	# console=tty1 与 console=ttyS0,115200n8，所以模板与 Makefile 也得改。
-	set_ib_config CONFIG_GRUB_CONSOLE y
-	set_ib_config CONFIG_GRUB_TITLE '"yunshu"'
-	set_ib_config CONFIG_GRUB_TIMEOUT '"0"'
-	set_ib_config CONFIG_GRUB_BOOTOPTS '"mitigations=off"'
-	set_ib_config CONFIG_GRUB_BAUDRATE 115200
 
 	# 选解包后的 ImageBuilder 目录这一层：Build/grub-config 是 p1 中 grub.cfg 的唯一来源。
 	# files/ 只进 rootfs，不参与 p1 的 FAT 生成；后处理 p1 则要重写 FAT 并重算校验，
@@ -338,10 +352,15 @@ prepare_imagebuilder() {
 		[ "${got}" = "${want}" ] || die "grub.cfg 渲染结果与设备原版不一致：
 ${got}"
 	}
+	if [ "${#X86_IB_CONFIG_KEYS[@]}" -gt 0 ]; then
+		for kv in "${X86_IB_CONFIG_KEYS[@]}"; do
+			set_ib_config "${kv%%=*}" "${kv#*=}"
+		done
+	fi
 	align_ib_grub "${ib_dir}"
+	fi
 
-	mapfile -t feeds < <(grep -v '^[[:space:]]*#' "${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
-		awk 'NF')
+	mapfile -t feeds < <(feed_list_urls)
 	[ "${#feeds[@]}" -gt 0 ] || die "yun-feed.list 里没有 feed 地址"
 	feed="${feeds[0]}"
 
@@ -364,10 +383,12 @@ ${got}"
 		grep -qxF "${f}" "${ib_dir}/repositories" || die "自有 feed 未写入 ImageBuilder repositories：${f}"
 	done
 
-	# 补充源排在自有及官方源之后。
-	oa_feed="https://qiusimons.github.io/OpenWrt-Add/x86_64/packages.adb"
-	if ! grep -qxF "${oa_feed}" "${ib_dir}/repositories"; then
-		printf '%s\n' "${oa_feed}" >> "${ib_dir}/repositories"
+	# 补充源排在自有及官方源之后（仅 x86 等声明了 OpenWrt-Add 源的 target）。
+	oa_feed="${OA_FEED}"
+	if [ "${USE_OA_FEED}" = "1" ] && [ -n "${oa_feed}" ]; then
+		if ! grep -qxF "${oa_feed}" "${ib_dir}/repositories"; then
+			printf '%s\n' "${oa_feed}" >> "${ib_dir}/repositories"
+		fi
 	fi
 	[ "$(head -n1 "${ib_dir}/repositories")" = "${feed}" ] ||
 		die "ImageBuilder repositories 首位不是自有 feed：$(head -n1 "${ib_dir}/repositories")"
@@ -380,9 +401,11 @@ echo "==> 6/7 OpenWrt ImageBuilder"
 VERSION="$VERSION_UP"
 files="${ROOT_DIR}/build/files"
 mkdir -p "$files/etc/apk/keys" "$files/etc/apk/repositories.d"
+if [ "${USE_OA_FEED}" = "1" ]; then
 curl -fsSL --retry 3 https://qiusimons.github.io/OpenWrt-Add/keys/custom-feed.rsa.pub -o "$ib_dir/keys/custom-feed.rsa.pub"
 cp "$ib_dir/keys/custom-feed.rsa.pub" "$files/etc/apk/keys/"
 printf '%s\n' "$oa_feed" > "$files/etc/apk/repositories.d/customfeeds.list"
+fi
 
 # APK 的 ABI 字段可能附带多个标签，仅使用首个字段。
 python3 - "$ib_dir/Makefile" <<'PYTHON'
@@ -392,13 +415,13 @@ p = Path(sys.argv[1])
 s = p.read_text()
 p.write_text(s.replace("awk -F= '{print $$2; exit}'", """awk -F= '{split($$2,a," "); print a[1]; exit}'"""))
 PYTHON
-packages="$(awk '{sub(/#.*/, "")} NF {print}' "${ROOT_DIR}"/build/profiles/packages.{common,x86_64} | tr '\n' ' ')"
-make -C "$ib_dir" image PROFILE=generic PACKAGES="$packages" FILES="$files" ROOTFS_PARTSIZE=1024 2>&1 | tee "$IB_LOG"
+packages="$(for prof in ${PACKAGE_PROFILES}; do awk '{sub(/#.*/, "")} NF {print}' "${ROOT_DIR}/build/profiles/packages.${prof}"; done | tr '\n' ' ')"
+# shellcheck disable=SC2086
+make -C "$ib_dir" image PROFILE="${PROFILE_LIST}" PACKAGES="$packages" FILES="$files" ${EXTRA_MAKE_ARGS} 2>&1 | tee "$IB_LOG"
 
-mapfile -t yun_feed_urls < <(grep -v '^[[:space:]]*#' "${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
-	awk 'NF')
+mapfile -t yun_feed_urls < <(feed_list_urls)
 [ "${#yun_feed_urls[@]}" -gt 0 ] || die "yun-feed.list 里没有 feed 地址"
-ib_repos="$(find "${ROOT_DIR}/build" -maxdepth 5 -path '*openwrt-imagebuilder-*/repositories' -type f | head -1)"
+ib_repos="${ib_dir}/repositories"
 [ -n "${ib_repos}" ] || die "找不到 ImageBuilder repositories，无法复核 feed 顺序"
 [ "$(head -n1 "${ib_repos}")" = "${yun_feed_urls[0]}" ] ||
 	die "ImageBuilder repositories 首位被改成 $(head -n1 "${ib_repos}")，应为 ${yun_feed_urls[0]}"
@@ -424,14 +447,14 @@ echo "==> 6/7 patch 基线（按实际解析出的 release）"
 bash "${ROOT_DIR}/scripts/check-patch-bases.sh" "${VERSION}"
 
 echo "==> 7/7 产物整理"
-MANIFEST="$(find "${ROOT_DIR}/build" -path '*/bin/targets/x86/64/*.manifest' -type f | head -1)"
+MANIFEST="$(find "${ib_dir}/bin/targets/${OPENWRT_TARGET}/${OPENWRT_SUBTARGET}" -maxdepth 1 -name '*.manifest' -type f | head -1)"
 [ -n "${MANIFEST}" ] || die "找不到 manifest，构建产物不完整"
 
 KERNEL="$(sed -n 's/^kernel - \([^ ]*\).*/\1/p' "${MANIFEST}" | head -1)"
 [ -n "${KERNEL}" ] || KERNEL="unknown"
 
 echo "==> 5b 清单核对（请求的包必须在 manifest 里，显式移除的除外）"
-ALL="$(cat "${ROOT_DIR}/build/profiles/packages.common" "${ROOT_DIR}/build/profiles/packages.x86_64" |
+ALL="$(for prof in ${PACKAGE_PROFILES}; do cat "${ROOT_DIR}/build/profiles/packages.${prof}"; done |
 	sed 's/[[:space:]]*#.*//' | tr -d '\r' | awk 'NF' | sort -u)"
 REMOVED="$(printf '%s\n' "${ALL}" | sed -n 's/^-//p' | sort -u)"
 EXPECTED="$(printf '%s\n' "${ALL}" | grep -v '^-')"
@@ -467,49 +490,68 @@ done
 
 mkdir -p "$ROOT_DIR/build/artifact"
 stamp="$(date -u +%F)"
-for fs in ext4 squashfs; do
-    images=("$ib_dir"/bin/targets/x86/64/*-generic-"$fs"-combined-efi.img.gz)
-    [ "${#images[@]}" -eq 1 ] || die "$fs EFI 镜像数量异常"
-    cp "${images[0]}" "$ROOT_DIR/build/artifact/YunWrt-x86-64-$VERSION-$stamp-$fs-combined-efi.img.gz"
+export VERSION STAMP="$stamp" PROFILE FS
+for fs in ${FS_LIST}; do
+	FS="$fs"
+	for PROFILE in ${PROFILE_LIST}; do
+		glob_tpl="${IMAGE_GLOB_TEMPLATE}"
+		glob="$(eval "printf '%s' \"${glob_tpl}\"")"
+		# shellcheck disable=SC2086
+		images=("$ib_dir"/bin/targets/${OPENWRT_TARGET}/${OPENWRT_SUBTARGET}/${glob})
+		[ "${#images[@]}" -eq 1 ] || die "${PROFILE}/${fs} 镜像数量异常：${#images[@]}"
+		name_tpl="${IMAGE_NAME_TEMPLATE}"
+		dest="$(eval "printf '%s' \"${name_tpl}\"")"
+		cp "${images[0]}" "$ROOT_DIR/build/artifact/${dest}"
+		echo "    ${dest}"
+	done
 done
 
-# Hyper-V 动态 VHDX：ImageBuilder 不带 qemu-img，VHDX_IMAGES 又默认关闭，
-# 只能从 ext4 原始镜像自行转换。口径对齐 SWrt：只做 ext4，gzip 后发布。
-vhdx_src="$(ls -1 "${ROOT_DIR}"/build/artifact/YunWrt-*-ext4-combined-efi.img.gz 2>/dev/null | head -1)"
-[ -n "${vhdx_src}" ] || die "找不到 ext4 镜像，无法生成 VHDX"
-command -v qemu-img >/dev/null 2>&1 || die "缺少 qemu-img，无法生成 VHDX（Debian/Ubuntu 装 qemu-utils）"
-vhdx="${vhdx_src%.img.gz}.vhdx"
-raw="${ROOT_DIR}/build/.vhdx-src.img"
-gunzip -c "${vhdx_src}" > "${raw}"
-# 唯一能证明 .config 与模板改写真落到产物的检查：从 p1 读 grub.cfg、从 GPT 读分区尺寸。
-if ! bash "${ROOT_DIR}/scripts/check-artifact.sh" "${raw}"; then
+if [ "${MAKE_VHDX}" = "1" ]; then
+	# Hyper-V 动态 VHDX：ImageBuilder 不带 qemu-img，VHDX_IMAGES 又默认关闭，
+	# 只能从 ext4 原始镜像自行转换。口径对齐 SWrt：只做 ext4，gzip 后发布。
+	vhdx_src="$(ls -1 "${ROOT_DIR}"/build/artifact/YunWrt-*-ext4-combined-efi.img.gz 2>/dev/null | head -1)"
+	[ -n "${vhdx_src}" ] || die "找不到 ext4 镜像，无法生成 VHDX"
+	command -v qemu-img >/dev/null 2>&1 || die "缺少 qemu-img，无法生成 VHDX（Debian/Ubuntu 装 qemu-utils）"
+	vhdx="${vhdx_src%.img.gz}.vhdx"
+	raw="${ROOT_DIR}/build/.vhdx-src.img"
+	gunzip -c "${vhdx_src}" > "${raw}"
+	# 唯一能证明 .config 与模板改写真落到产物的检查：从 p1 读 grub.cfg、从 GPT 读分区尺寸。
+	if ! bash "${ROOT_DIR}/scripts/check-artifact.sh" "${raw}"; then
+		rm -f "${raw}"
+		die "产物回查失败"
+	fi
+	qemu-img convert -f raw -O vhdx -o subformat=dynamic "${raw}" "${vhdx}"
 	rm -f "${raw}"
-	die "产物回查失败"
+	gzip -9 -n "${vhdx}"
+	echo "    $(basename "${vhdx}.gz")"
 fi
-qemu-img convert -f raw -O vhdx -o subformat=dynamic "${raw}" "${vhdx}"
-rm -f "${raw}"
-gzip -9 -n "${vhdx}"
-echo "    $(basename "${vhdx}.gz")"
 
-# 发布只附带一个合并校验文件；本地构建与流水线保持同一口径。
+# 发布附带按 target 区分的校验文件；x86 保持原文件名兼容既有发布习惯。
+ck_tpl="${CHECKSUM_NAME}"
+checksum_name="$(eval "printf '%s' \"${ck_tpl}\"")"
 (
 	cd "${ROOT_DIR}/build/artifact"
-	sha256 YunWrt-*.img.gz YunWrt-*.vhdx.gz > "YunWrt-${VERSION}.sha256sum"
+	shopt -s nullglob
+	checksum_files=(*.img.gz *.vhdx.gz *.bin)
+	[ "${#checksum_files[@]}" -gt 0 ] || die "build/artifact 下没有可校验的镜像"
+	sha256 "${checksum_files[@]}" > "${checksum_name}"
 )
-echo "    YunWrt-${VERSION}.sha256sum"
+echo "    ${checksum_name}"
 
 # 记录本次构建所用 feed 索引的指纹，供日后复现与溯源。
 # 原来指向 qiusimons.github.io/OpenWrt-Add —— 那正是 mosdns 装错版本的来源：
 # 它的 mosdns-5.3.4-r15 是无补丁构建，与 luci-app-mosdns 不配套。mosdns 现在
 # 由自有 feed 提供配套版（见 docs/decisions/D15），因此改为记录自有 feed。
-FEED_URL="$(grep -v '^[[:space:]]*#' "${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
-	awk 'NF' | head -1)"
+FEED_URL="$(feed_list_urls | head -1)"
 FEED_SHA="$(curl -fsSL --retry 3 "${FEED_URL}" 2>/dev/null | sha256 | awk '{print $1}' || true)"
-ARTIFACT="$(basename "$(ls -1 "${ROOT_DIR}"/build/artifact/YunWrt-*.img.gz 2>/dev/null | head -1)")"
+ARTIFACT="$(basename "$(ls -1 "${ROOT_DIR}"/build/artifact/YunWrt-*.img.gz "${ROOT_DIR}"/build/artifact/YunWrt-*.bin 2>/dev/null | head -1)")"
 
 jq -n \
 	--arg built_at "${TS}" \
 	--arg yunwrt_commit "${SHA}" \
+	--arg target "${YUNWRT_TARGET_ID}" \
+	--arg openwrt_target "${OPENWRT_TARGET}/${OPENWRT_SUBTARGET}" \
+	--arg package_arch "${PACKAGE_ARCH}" \
 	--arg openwrt_version "${VERSION}" \
 	--arg kernel_version "${KERNEL}" \
 	--arg feed_index_sha256 "${FEED_SHA:-unavailable}" \
@@ -518,6 +560,9 @@ jq -n \
 	'{
     built_at: $built_at,
     yunwrt_commit: $yunwrt_commit,
+    target: $target,
+    openwrt_target: $openwrt_target,
+    package_arch: $package_arch,
     openwrt_version: $openwrt_version,
     kernel_version: $kernel_version,
     kmod_vermagic: "",
@@ -528,6 +573,6 @@ jq -n \
     failed_capabilities: []
   }' > "${LOG_JSON}"
 
-echo "==> 完成 ${VERSION} / kernel ${KERNEL}"
+echo "==> 完成 ${YUNWRT_TARGET_ID} / ${VERSION} / kernel ${KERNEL}"
 echo "    build-log: ${LOG_JSON}"
 rm -f "${IB_LOG}"

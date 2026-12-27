@@ -1,0 +1,84 @@
+# aarch64_generic（armsr/armv8、rockchip/armv8）完整档精简清单：
+# 保留 Yun 的核心能力（LuCI/CFI+Nginx 管理/OpenClash/mosdns/UPnP 中继/DDNS/WireGuard），
+# 不含 x86 专有的 OpenWrt-Add 包、PM/Rill 之外的硬件驱动与桌面/虚拟化组件。
+
+# UI 与基础
+luci
+luci-compat
+luci-theme-bootstrap
+luci-i18n-base-zh-cn
+luci-i18n-firewall-zh-cn
+luci-i18n-package-manager-zh-cn
+luci-i18n-ddns-zh-cn
+
+# Web 管理栈
+nginx-full
+-nginx-ssl
+luci-nginx
+luci-app-nginx-manager
+luci-app-cloudflare-ip
+cloudflare-ip-mark-exec
+luci-app-upnp-nat-relay
+
+# 透明代理与分流 DNS（自有 feed）
+luci-app-openclash
+luci-app-mosdns
+luci-i18n-mosdns-zh-cn
+v2ray-geoip
+v2ray-geosite
+flock
+
+# 转发与防火墙
+firewall4
+kmod-nft-offload
+kmod-nft-socket
+kmod-nft-tproxy
+iptables-nft
+xtables-nft
+arptables-nft
+ebtables-nft
+ip6tables-nft
+iptables-mod-conntrack-extra
+iptables-mod-iprange
+iptables-mod-nat-extra
+iptables-mod-socket
+iptables-mod-tproxy
+
+# DDNS 与 VPN
+ddns-scripts
+ddns-scripts-services
+ddns-scripts-cloudflare
+ddns-scripts-dnspod
+ddns-scripts-aliyun
+wireguard-tools
+kmod-wireguard
+qrencode
+
+# 存储与内存
+block-mount
+kmod-fs-f2fs
+fdisk
+resize2fs
+zram-swap
+kmod-zram
+
+# 运维工具
+bash
+ca-bundle
+coreutils
+coreutils-stat
+coreutils-timeout
+curl
+ip-full
+jq
+nano
+procps-ng
+tar
+tcpdump
+zstd
+
+# 包管理约定
+-dnsmasq
+dnsmasq-full
+-luci-app-attendedsysupgrade
+-attendedsysupgrade-common

@@ -1,0 +1,55 @@
+# mediatek/filogic（aarch64_cortex-a53）精简档：
+# 面向 128MB Flash / 256MB 内存的路由器，只保留核心管理、代理与分流 DNS。
+
+# UI 与基础
+luci
+luci-compat
+luci-theme-bootstrap
+luci-i18n-base-zh-cn
+luci-i18n-firewall-zh-cn
+luci-i18n-package-manager-zh-cn
+
+# Web 管理栈
+nginx-full
+-nginx-ssl
+luci-nginx
+luci-app-nginx-manager
+luci-app-cloudflare-ip
+cloudflare-ip-mark-exec
+luci-app-upnp-nat-relay
+
+# 透明代理与分流 DNS（自有 feed）
+luci-app-openclash
+luci-app-mosdns
+luci-i18n-mosdns-zh-cn
+v2ray-geoip
+v2ray-geosite
+flock
+
+# 防火墙 offload
+kmod-nft-offload
+
+# DDNS 与 VPN
+ddns-scripts
+ddns-scripts-services
+ddns-scripts-cloudflare
+wireguard-tools
+kmod-wireguard
+
+# 内存
+zram-swap
+kmod-zram
+
+# 基础工具
+bash
+ca-bundle
+curl
+ip-full
+jq
+procps-ng
+
+# 包管理约定
+-dnsmasq
+dnsmasq-full
+-luci-app-attendedsysupgrade
+-attendedsysupgrade-common

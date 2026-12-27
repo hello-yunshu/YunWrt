@@ -28,9 +28,9 @@ else
 	die "dns-guard runtime fault injection failed"
 fi
 
-rootfs="$(find "${ROOT_DIR}/build" -type d -path '*/build_dir/*/root-x86' 2>/dev/null | head -1)"
+rootfs="$(find "${ROOT_DIR}/build" -type d -path '*/build_dir/*/root-*' 2>/dev/null | head -1)"
 if [ -z "${rootfs}" ]; then
-	die "找不到 ImageBuilder rootfs（*/build_dir/*/root-x86），无法确认 overlay 是否进镜像"
+	die "找不到 ImageBuilder rootfs（*/build_dir/*/root-*），无法确认 overlay 是否进镜像"
 else
 	guard="${rootfs}/usr/sbin/openclash-dns-guard.sh"
 	initd="${rootfs}/etc/init.d/openclash-dns-guard"
