@@ -8,6 +8,9 @@ load_target_env() {
 	local file="${ROOT_DIR}/targets/${id}.env"
 	[ -f "${file}" ] || { printf 'ERROR: 未知 target %s（缺少 %s）\n' "${id}" "${file}" >&2; return 1; }
 	YUNWRT_TARGET_ID="${id}"
+	# 同步导出 YUNWRT_TARGET，让 build.sh 拉起的子脚本（assemble.sh、check-packages.sh
+	# 等）按同一个 target 加载配置，而不是落回默认的 x86_64。
+	YUNWRT_TARGET="${id}"
 	# 默认值：所有 target 必须显式在 env 文件里声明核心字段。
 	USE_OA_FEED=0
 	OA_FEED=""
@@ -18,7 +21,7 @@ load_target_env() {
 	SELF_FEED_VERSIONS=""
 	# shellcheck disable=SC1090
 	source "${file}"
-	export YUNWRT_TARGET_ID OPENWRT_TARGET OPENWRT_SUBTARGET PACKAGE_ARCH SDK_PREFIX
+	export YUNWRT_TARGET_ID YUNWRT_TARGET OPENWRT_TARGET OPENWRT_SUBTARGET PACKAGE_ARCH SDK_PREFIX
 	export PROFILE_LIST PACKAGE_PROFILES FS_LIST IMAGE_GLOB_TEMPLATE IMAGE_NAME_TEMPLATE
 	export USE_OA_FEED OA_FEED APPLY_X86_GRUB MAKE_VHDX EXTRA_MAKE_ARGS
 	export RELEASE_TAG_PREFIX CHECKSUM_NAME SELF_FEED_VERSIONS

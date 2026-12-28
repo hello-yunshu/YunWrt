@@ -140,4 +140,16 @@ assert_feed_list armsr-armv8 aarch64_generic "25.12.6/aarch64_generic/packages.a
 assert_feed_list rockchip-armv8 aarch64_generic "25.12.6/aarch64_generic/packages.adb" "25.12.7/"
 assert_feed_list mediatek-filogic aarch64_cortex-a53 "25.12.6/aarch64_cortex-a53/packages.adb" "25.12.7/"
 
+# build.sh 以 --target 启动，子脚本 assemble.sh / check-packages.sh 通过
+# YUNWRT_TARGET 取 target；必须随 load_target_env 一并导出，否则 ARM 构建会
+# 悄悄按默认 x86_64 组装（feed 地址、包清单都错）。
+for t in x86_64 armsr-armv8 rockchip-armv8 mediatek-filogic; do
+	got="$(bash -c 'source "$1/scripts/target-env.sh"; load_target_env "$2" >/dev/null; bash -c "source \"$1/scripts/target-env.sh\"; load_target_env >/dev/null; printf %s \"\$YUNWRT_TARGET_ID\""' _ "${ROOT}" "${t}")"
+	if [ "${got}" != "${t}" ]; then
+		echo "FAIL child target propagation: expected ${t}, got ${got:-<empty>}"
+		exit 1
+	fi
+done
+echo "PASS child target propagation"
+
 echo "all feed-readiness fixtures passed"
