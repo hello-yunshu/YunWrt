@@ -26,11 +26,10 @@ source "${ROOT_DIR}/scripts/target-env.sh"
 load_target_env "${CLI_TARGET:-${YUNWRT_TARGET:-x86_64}}" || exit 1
 LOG_JSON="${ROOT_DIR}/build-log/${TS}-${SHA:0:7}-${YUNWRT_TARGET_ID}.json"
 
-# 当前 target 的自有 feed 地址（x86 原样，其他架构替换 URL 中的架构段）。
+# 当前 target 的自有 feed 地址：按 SELF_FEED_VERSIONS 过滤并替换架构段，
+# 只包含该 target 实际可用的 OpenWrt 版本目录。
 feed_list_urls() {
-	sed "s#/x86_64/packages.adb#/${PACKAGE_ARCH}/packages.adb#g" \
-		"${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list" |
-		grep -v '^[[:space:]]*#' | awk 'NF'
+	self_feed_urls
 }
 
 # 自有 feed 的 mosdns/luci-app-mosdns 是后加的，而 feed 走 Pages 部署，跟本仓库的
@@ -82,8 +81,9 @@ check_feed_ready() {
 		curl -fsSL --connect-timeout 5 --max-time 10 --retry 1 --retry-delay 1 "${candidate_url}" -o "${candidate_file}" || : > "${candidate_file}"
 		if [ -s "${lock_file}" ]; then
 			lock_json="$(cat "${lock_file}")"
-			# 1) Keep the mosdns gate: both patched packages must be published.
-			for pkg in mosdns luci-app-mosdns; do
+			# 1) Keep the mosdns gate: the patched packages and their ARM/Go
+			#    dependency geo2txt must be published.
+			for pkg in mosdns luci-app-mosdns geo2txt; do
 				printf '%s' "${lock_json}" | grep -q "\"${pkg}\"" || missing="${missing} ${pkg}"
 			done
 			# 2) CFI and its hard dependency must be locked to the same source
@@ -137,9 +137,18 @@ PY
 				index_found=""
 				for index_url in ${index_urls}; do
 					: > "${index_tmp}"
-					if curl -fsSL --connect-timeout 5 --max-time 15 --retry 1 --retry-delay 1 "${index_url}" -o "${index_tmp}" 2>/dev/null && [ -s "${index_tmp}" ]; then
-						: > "${probe_file}"
-						python3 - "${index_tmp}" "${candidate_file}" "${index_url}" "${mark_version}" > "${probe_file}" 2>/dev/null <<'PY' || true
+					if ! curl -fsSL --connect-timeout 5 --max-time 15 --retry 1 --retry-delay 1 "${index_url}" -o "${index_tmp}" 2>/dev/null || [ ! -s "${index_tmp}" ]; then
+						# 每个配置到设备上的自有 feed 地址都必须真实可下载：
+						# 只探测到其中一条能拿到 Mark 就放行，会漏掉另一条
+						# 404（例如目标版本/架构还没发布）到 apk 阶段才报错。
+						missing="${missing} feed索引不可达(${index_url})"
+						continue
+					fi
+					if [ -n "${index_found}" ]; then
+						continue
+					fi
+					: > "${probe_file}"
+					python3 - "${index_tmp}" "${candidate_file}" "${index_url}" "${mark_version}" > "${probe_file}" 2>/dev/null <<'PY' || true
 import json, pathlib, re, sys
 idx_path, cand_path, url, mark_version = sys.argv[1:5]
 raw = pathlib.Path(idx_path).read_bytes()
@@ -174,14 +183,12 @@ for row in cand.get("qualificationLevels", []):
         raise SystemExit(0)
 print("candidate-no-mark-cell")
 PY
-						probe="$(cat "${probe_file}")"
-						case "${probe}" in
-						plaintext-index|candidate:*)
-							index_found="yes"
-							break
-							;;
-						esac
-					fi
+					probe="$(cat "${probe_file}")"
+					case "${probe}" in
+					plaintext-index|candidate:*)
+						index_found="yes"
+						;;
+					esac
 				done
 				[ -n "${index_found}" ] || missing="${missing} cloudflare-ip-mark-exec(${PACKAGE_ARCH} feed index)"
 			fi
@@ -207,6 +214,10 @@ PY
 			*cloudflare-ip-mark-exec*|*CFI/Mark*)
 				die "feed 未发布配套 Mark 包（缺${missing}，已重试 ${attempts} 次）：CFI 的硬依赖 cloudflare-ip-mark-exec 必须与 luci-app-cloudflare-ip 同源发布并出现在当前配置的 ${PACKAGE_ARCH} feed 索引中。
       等 yun-openwrt-packages 的 feed 流水线部署完成（Pages 部署成功）再重跑，别在这里绕。"
+				;;
+			*feed索引不可达*)
+				die "自有 feed 索引不可达（缺${missing}，已重试 ${attempts} 次）：target ${YUNWRT_TARGET_ID} 配置的每一条 feed 地址都必须返回有效的 packages.adb。
+      等 yun-openwrt-packages 发布对应版本/架构的 feed，或核对 targets/${YUNWRT_TARGET_ID}.env 的 SELF_FEED_VERSIONS 后再重跑。"
 				;;
 			*)
 				die "线上 feed 还没发布配套版（缺${missing}，已重试 ${attempts} 次）：继续构建只会装到 OpenWrt-Add 的无补丁 mosdns。

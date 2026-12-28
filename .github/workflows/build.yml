@@ -13,6 +13,7 @@ on:
       - "overlay/**"
       - "patches/**"
       - "scripts/**"
+      - "targets/**"
       - ".github/workflows/build.yml"
 
 concurrency:

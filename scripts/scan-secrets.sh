@@ -130,6 +130,9 @@ scan_names() {
 	while IFS= read -r f; do
 		case "${f}" in
 		*.rsa.pub | *.pub) continue ;;
+		# targets/*.env 是构建目标配置（target/subtarget/架构/包清单），不是
+		# dotenv 凭据文件；只需要文件内容扫描，不按 .env 文件名误报。
+		targets/*.env) continue ;;
 		*id_rsa* | *id_ed25519* | *.pem | *.key | *.p12 | *.pfx | *.ovpn | *.env | *credential*)
 			hit '可疑文件名' "${f}"
 			;;

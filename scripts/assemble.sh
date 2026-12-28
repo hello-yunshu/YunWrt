@@ -50,10 +50,16 @@ if has_files "${ROOT_DIR}/overlay/keys"; then
 	rsync -a --exclude='.gitkeep' "${ROOT_DIR}/overlay/keys/" "${BUILD}/keys/"
 fi
 
-echo "==> 按目标架构改写自有 feed 地址（${PACKAGE_ARCH}）"
+echo "==> 按目标架构与版本筛选自有 feed 地址（${PACKAGE_ARCH}：${SELF_FEED_VERSIONS}）"
 feed_file="${BUILD}/files/etc/apk/repositories.d/yun-feed.list"
-if [ -f "${feed_file}" ] && [ "${PACKAGE_ARCH}" != "x86_64" ]; then
-	sed "s#/x86_64/packages.adb#/${PACKAGE_ARCH}/packages.adb#g" "${feed_file}" > "${feed_file}.tmp"
+if [ -f "${feed_file}" ]; then
+	{
+		echo "# 自有 feed 按 OpenWrt 版本分目录（target=${YUNWRT_TARGET_ID} arch=${PACKAGE_ARCH}）"
+		self_feed_urls
+	} > "${feed_file}.tmp"
+	if ! grep -q '^https://' "${feed_file}.tmp"; then
+		die "target ${YUNWRT_TARGET_ID} 在 overlay yun-feed.list 中匹配不到任何 SELF_FEED_VERSIONS（${SELF_FEED_VERSIONS:-空}）"
+	fi
 	mv -f "${feed_file}.tmp" "${feed_file}"
 fi
 

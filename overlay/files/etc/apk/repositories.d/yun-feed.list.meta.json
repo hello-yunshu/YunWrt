@@ -4,6 +4,6 @@
   "asserts": [
     "attach yun-openwrt-packages feed"
   ],
-  "reason": "接入自有 feed（25.12.7 内核包 + 25.12.6 既有包）",
+  "reason": "接入自有 feed（按 target 的 SELF_FEED_VERSIONS 与架构筛选）",
   "owner": "yunwrt"
 }

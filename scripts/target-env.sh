@@ -15,10 +15,37 @@ load_target_env() {
 	MAKE_VHDX=0
 	EXTRA_MAKE_ARGS=""
 	X86_IB_CONFIG_KEYS=()
+	SELF_FEED_VERSIONS=""
 	# shellcheck disable=SC1090
 	source "${file}"
 	export YUNWRT_TARGET_ID OPENWRT_TARGET OPENWRT_SUBTARGET PACKAGE_ARCH SDK_PREFIX
 	export PROFILE_LIST PACKAGE_PROFILES FS_LIST IMAGE_GLOB_TEMPLATE IMAGE_NAME_TEMPLATE
 	export USE_OA_FEED OA_FEED APPLY_X86_GRUB MAKE_VHDX EXTRA_MAKE_ARGS
-	export RELEASE_TAG_PREFIX CHECKSUM_NAME
+	export RELEASE_TAG_PREFIX CHECKSUM_NAME SELF_FEED_VERSIONS
+}
+
+# 按当前 target 的架构与 SELF_FEED_VERSIONS 输出去注释后的自有 feed 地址。
+# overlay 里的 yun-feed.list 只是全量模板；每个 target 只保留自己声明且
+# 软件源实际发布了的 OpenWrt 版本，避免把不存在的 <版本>/<架构>/packages.adb
+# 写进镜像配置，或在构建时请求 404。
+self_feed_urls() {
+	local template="${ROOT_DIR}/overlay/files/etc/apk/repositories.d/yun-feed.list"
+	local arch="${PACKAGE_ARCH:-x86_64}" line rest version from to
+	[ -f "${template}" ] || { printf 'ERROR: 缺少 %s\n' "${template}" >&2; return 1; }
+	[ -n "${SELF_FEED_VERSIONS:-}" ] || {
+		printf 'ERROR: target %s 未声明 SELF_FEED_VERSIONS\n' "${YUNWRT_TARGET_ID:-?}" >&2
+		return 1
+	}
+	while IFS= read -r line || [ -n "${line}" ]; do
+		case "${line}" in '' | '#'*) continue ;; esac
+		rest="${line#*yun-openwrt-packages/}"
+		version="${rest%%/*}"
+		case " ${SELF_FEED_VERSIONS} " in
+		*" ${version} "*)
+			from="/x86_64/"
+			to="/${arch}/"
+			printf '%s\n' "${line//${from}/${to}}"
+			;;
+		esac
+	done <"${template}"
 }

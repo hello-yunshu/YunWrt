@@ -10,6 +10,7 @@ cat >"$TMP/lock.json" <<'JSON'
 {"packages":{
   "mosdns":{"packageVersion":"5.3.4"},
   "luci-app-mosdns":{"packageVersion":"1.7.15"},
+  "geo2txt":{"packageVersion":"1.0.1"},
   "luci-app-cloudflare-ip":{"repository":"https://github.com/hello-yunshu/luci-app-cloudflare-ip.git","ref":"6d67f235a88203ce55eb79ce441385c9b50c97ae","packageVersion":"3.2.1"},
   "cloudflare-ip-mark-exec":{"repository":"https://github.com/hello-yunshu/luci-app-cloudflare-ip.git","ref":"6d67f235a88203ce55eb79ce441385c9b50c97ae","packageVersion":"3.2.1"}
 }}
@@ -110,5 +111,33 @@ run_case "binary ADB index + candidate build-verified cell passes" "" "${TMP}/lo
 run_case "binary ADB index + matching buildId passes" 222 "${TMP}/lock.json" "${TMP}/candidate-adb.json" "${ADB_INDEXES}" ok
 run_case "binary ADB index without candidate mark cell fails" "" "${TMP}/lock.json" "${TMP}/candidate-adb-no-mark.json" "${ADB_INDEXES}" fail "feed 未发布配套 Mark 包"
 run_case "binary ADB index with unqualified cell fails" "" "${TMP}/lock.json" "${TMP}/candidate-adb-unqualified.json" "${ADB_INDEXES}" fail "feed 未发布配套 Mark 包"
+run_case "unreachable configured index fails even when another index has Mark" "" "${TMP}/lock.json" "${TMP}/candidate-adb.json" "file://${TMP}/adb/25.12.7/x86_64/packages-missing.adb file://${TMP}/adb/25.12.6/x86_64/packages.adb" fail "feed索引不可达"
+
+# 每个 target 只保留自己声明且软件源已发布的 OpenWrt 版本目录。
+assert_feed_list() {
+	local target="$1" arch="$2" expected="$3" must_not="$4" out
+	out="$(ROOT_DIR="${ROOT}" bash -c 'source "$1/scripts/target-env.sh"; load_target_env "$2" >/dev/null; self_feed_urls' _ "${ROOT}" "${target}")"
+	if ! printf '%s\n' "${out}" | grep -qF "/${arch}/packages.adb"; then
+		echo "FAIL feed list ${target}: missing arch ${arch}:
+${out}"
+		return 1
+	fi
+	if [ -n "${expected}" ] && ! printf '%s\n' "${out}" | grep -qF "${expected}"; then
+		echo "FAIL feed list ${target}: missing ${expected}:
+${out}"
+		return 1
+	fi
+	if [ -n "${must_not}" ] && printf '%s\n' "${out}" | grep -qF "${must_not}"; then
+		echo "FAIL feed list ${target}: unexpected ${must_not}:
+${out}"
+		return 1
+	fi
+	echo "PASS feed list ${target} -> ${out//$'\n'/, }"
+}
+assert_feed_list x86_64 x86_64 "25.12.7/x86_64/packages.adb" ""
+assert_feed_list x86_64 x86_64 "25.12.6/x86_64/packages.adb" ""
+assert_feed_list armsr-armv8 aarch64_generic "25.12.6/aarch64_generic/packages.adb" "25.12.7/"
+assert_feed_list rockchip-armv8 aarch64_generic "25.12.6/aarch64_generic/packages.adb" "25.12.7/"
+assert_feed_list mediatek-filogic aarch64_cortex-a53 "25.12.6/aarch64_cortex-a53/packages.adb" "25.12.7/"
 
 echo "all feed-readiness fixtures passed"

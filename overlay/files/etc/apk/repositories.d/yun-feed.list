@@ -1,3 +1,5 @@
-# 自有 feed 按 OpenWrt 版本分目录：25.12.7 提供 6.12.122 内核包，25.12.6 提供既有包
+# 自有 feed 地址模板（按 x86_64 书写）：构建/组装时按 target 的 SELF_FEED_VERSIONS
+# 与 PACKAGE_ARCH 过滤并替换架构段。25.12.7 仅 x86_64 有包（内核/OpenWrt-Add），
+# 25.12.6 提供既有包并对 x86_64/aarch64_generic/aarch64_cortex-a53 发布。
 https://hello-yunshu.github.io/yun-openwrt-packages/25.12.7/x86_64/packages.adb
 https://hello-yunshu.github.io/yun-openwrt-packages/25.12.6/x86_64/packages.adb

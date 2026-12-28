@@ -64,7 +64,7 @@ o.depends('configfile', '/var/etc/mosdns.json');
 - LuCI 的「基本设置 / 高级 / 统计 / 日志 / 规则 / 更新」六个页面**全部可用**，包括广告拦截与查询日志——这是装对构建之后白拿的，不需要另写应用。
 - 设备升级不再卡在版本号上：feed 出的是 `mosdns-5.3.4-r1501`，大于 OpenWrt-Add 与旧镜像里的 `r15`，`apk upgrade` 会正常替换。全新刷 ImageBuilder 镜像本来就走 feed 的最新版。
 - 跨架构（`aarch64_generic`）的发布侧门禁只做静态断言，没有在真实设备上跑过实跑项。x86_64 会实跑，其结论代表同一份源码树。
-- `luci-i18n-mosdns-zh-cn`、`geo2txt`、`v2ray-geoip`、`v2ray-geosite` 仍由上游 feed 满足，不在自有 feed 内。
+- `luci-i18n-mosdns-zh-cn`、`v2ray-geoip`、`v2ray-geosite` 仍由上游 feed 满足，不在自有 feed 内。`geo2txt` 原先也按上游 feed 处理，但 OpenWrt 官方 feed 实际不提供它，OpenWrt-Add 也只发布 x86_64；因此 25.12.6 的 `x86_64`/`aarch64_generic`/`aarch64_cortex-a53` 已补入自有 feed，供 ARM 上的 `luci-app-mosdns` 解析依赖。
 
 ## 教训
 
