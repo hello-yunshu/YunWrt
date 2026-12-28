@@ -427,8 +427,15 @@ s = p.read_text()
 p.write_text(s.replace("awk -F= '{print $$2; exit}'", """awk -F= '{split($$2,a," "); print a[1]; exit}'"""))
 PYTHON
 packages="$(for prof in ${PACKAGE_PROFILES}; do awk '{sub(/#.*/, "")} NF {print}' "${ROOT_DIR}/build/profiles/packages.${prof}"; done | tr '\n' ' ')"
-# shellcheck disable=SC2086
-make -C "$ib_dir" image PROFILE="${PROFILE_LIST}" PACKAGES="$packages" FILES="$files" ${EXTRA_MAKE_ARGS} 2>&1 | tee "$IB_LOG"
+# OpenWrt 25.12 ImageBuilder 的 PROFILE 只接受单个 profile（Makefile 里
+# USER_PROFILE="$(PROFILE_FILTER)" 是单值），空格拼接多个只会构建第一个。
+# 每个设备 profile 单独跑一次 make image，产物统一落在 IB 的 bin/ 下。
+: > "${IB_LOG}"
+for ib_profile in ${PROFILE_LIST}; do
+	echo "    profile: ${ib_profile}"
+	# shellcheck disable=SC2086
+	make -C "$ib_dir" image PROFILE="${ib_profile}" PACKAGES="$packages" FILES="$files" ${EXTRA_MAKE_ARGS} 2>&1 | tee -a "$IB_LOG"
+done
 
 mapfile -t yun_feed_urls < <(feed_list_urls)
 [ "${#yun_feed_urls[@]}" -gt 0 ] || die "yun-feed.list 里没有 feed 地址"
@@ -458,8 +465,13 @@ echo "==> 6/7 patch 基线（按实际解析出的 release）"
 bash "${ROOT_DIR}/scripts/check-patch-bases.sh" "${VERSION}"
 
 echo "==> 7/7 产物整理"
-MANIFEST="$(find "${ib_dir}/bin/targets/${OPENWRT_TARGET}/${OPENWRT_SUBTARGET}" -maxdepth 1 -name '*.manifest' -type f | head -1)"
-[ -n "${MANIFEST}" ] || die "找不到 manifest，构建产物不完整"
+MANIFESTS=()
+for prof in ${PROFILE_LIST}; do
+	mapfile -t _manifests < <(find "${ib_dir}/bin/targets/${OPENWRT_TARGET}/${OPENWRT_SUBTARGET}" -maxdepth 1 -name "*${prof}*.manifest" -type f)
+	[ "${#_manifests[@]}" -eq 1 ] || die "找不到唯一的 ${prof} manifest（实际 ${#_manifests[@]} 个），构建产物不完整"
+	MANIFESTS+=("${_manifests[0]}")
+done
+MANIFEST="${MANIFESTS[0]}"
 
 KERNEL="$(sed -n 's/^kernel - \([^ ]*\).*/\1/p' "${MANIFEST}" | head -1)"
 [ -n "${KERNEL}" ] || KERNEL="unknown"
@@ -472,32 +484,35 @@ EXPECTED="$(printf '%s\n' "${ALL}" | grep -v '^-')"
 if [ -n "${REMOVED}" ]; then
 	EXPECTED="$(printf '%s\n' "${EXPECTED}" | grep -vxF -f <(printf '%s\n' "${REMOVED}") || true)"
 fi
-missing=""
-for p in ${EXPECTED}; do
-	case "${p}" in
-	libcurl) pattern='^(libcurl|libcurl4) - ' ;;
-	*) pattern="^${p} - " ;;
-	esac
-	grep -qE "${pattern}" "${MANIFEST}" || missing="${missing} ${p}"
-done
-[ -z "${missing}" ] || die "manifest 中缺少：${missing}"
+for MANIFEST in "${MANIFESTS[@]}"; do
+	man_name="$(basename "${MANIFEST}")"
+	missing=""
+	for p in ${EXPECTED}; do
+		case "${p}" in
+		libcurl) pattern='^(libcurl|libcurl4) - ' ;;
+		*) pattern="^${p} - " ;;
+		esac
+		grep -qE "${pattern}" "${MANIFEST}" || missing="${missing} ${p}"
+	done
+	[ -z "${missing}" ] || die "${man_name} 中缺少：${missing}"
 
-# CFI 的硬依赖核对：只要镜像里安装了 luci-app-cloudflare-ip，manifest 必须
-# 显式包含 cloudflare-ip-mark-exec，不能依赖 apk 静默求解或只看显式清单。
-if grep -qE '^luci-app-cloudflare-ip - ' "${MANIFEST}"; then
-	grep -qE '^cloudflare-ip-mark-exec - ' "${MANIFEST}" ||
-		die "manifest 中 luci-app-cloudflare-ip 已安装但缺少硬依赖 cloudflare-ip-mark-exec"
-fi
-
-# 反向核对：显式移除的包（-pkg）必须真的不在 manifest 里。只从 EXPECTED 里划掉
-# 不算验证——上游一旦不认 `-` 语法，这些包会静默留在镜像里。
-removed_present=""
-for p in ${REMOVED}; do
-	if grep -qE "^${p} - " "${MANIFEST}"; then
-		removed_present="${removed_present} ${p}"
+	# CFI 的硬依赖核对：只要镜像里安装了 luci-app-cloudflare-ip，manifest 必须
+	# 显式包含 cloudflare-ip-mark-exec，不能依赖 apk 静默求解或只看显式清单。
+	if grep -qE '^luci-app-cloudflare-ip - ' "${MANIFEST}"; then
+		grep -qE '^cloudflare-ip-mark-exec - ' "${MANIFEST}" ||
+			die "${man_name} 中 luci-app-cloudflare-ip 已安装但缺少硬依赖 cloudflare-ip-mark-exec"
 	fi
+
+	# 反向核对：显式移除的包（-pkg）必须真的不在 manifest 里。只从 EXPECTED 里划掉
+	# 不算验证——上游一旦不认 `-` 语法，这些包会静默留在镜像里。
+	removed_present=""
+	for p in ${REMOVED}; do
+		if grep -qE "^${p} - " "${MANIFEST}"; then
+			removed_present="${removed_present} ${p}"
+		fi
+	done
+	[ -z "${removed_present}" ] || die "${man_name} 中显式移除的包仍在镜像里：${removed_present}（-pkg 语法可能已失效）"
 done
-[ -z "${removed_present}" ] || die "显式移除的包仍在镜像里：${removed_present}（-pkg 语法可能已失效）"
 
 mkdir -p "$ROOT_DIR/build/artifact"
 stamp="$(date -u +%F)"
