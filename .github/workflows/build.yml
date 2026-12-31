@@ -68,9 +68,56 @@ jobs:
             build-essential libncurses-dev gawk gettext libssl-dev unzip \
             rsync zstd file wget curl ca-certificates jq python3 swig cpio qemu-utils
 
+      # 缓存只放下载内容，不放解压后的 ImageBuilder 目录树或 bin/ 产物：
+      #   1) ImageBuilder 原始 .tar.zst：按 target + 版本隔离，版本不变就一直复用；
+      #   2) ImageBuilder 的 dl/ 包下载目录：按 target + 版本 + 线上 source-lock/公钥
+      #      指纹 + 包清单相关文件哈希隔离。feed 更新后指纹变化会自动换新键；
+      #      build.sh 还会比对 dl 内的 .feed-fingerprint，发现不一致就清空旧缓存。
+      # 版本与指纹由 cache-meta.sh 解析，build.sh 使用同一个 version 以保证键与产物一致。
+      - name: 解析版本与 feed 指纹（缓存键）
+        id: cache-meta
+        if: env.FEED_READY != 'false'
+        run: bash scripts/cache-meta.sh "${{ matrix.target }}"
+
+      - name: 恢复 ImageBuilder 压缩包缓存
+        id: ib-cache
+        if: env.FEED_READY != 'false'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache/imagebuilder
+          key: yunwrt-ib-v1-${{ matrix.target }}-${{ steps.cache-meta.outputs.version }}
+
+      - name: 恢复软件包下载缓存
+        id: dl-cache
+        if: env.FEED_READY != 'false'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache/dl
+          key: >-
+            yunwrt-dl-v1-${{ matrix.target }}-${{ steps.cache-meta.outputs.version }}-${{ steps.cache-meta.outputs.feed_fingerprint }}-${{
+            hashFiles('profiles/**', 'targets/*.env', 'overlay/packages/**', 'overlay/files/etc/apk/**') }}
+
       - name: 构建
         if: env.FEED_READY != 'false'
+        env:
+          YUNWRT_VERSION_UP: ${{ steps.cache-meta.outputs.version }}
         run: bash scripts/build.sh --target "${{ matrix.target }}"
+
+      - name: 保存 ImageBuilder 压缩包缓存
+        if: success() && env.FEED_READY != 'false' && steps.ib-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache/imagebuilder
+          key: yunwrt-ib-v1-${{ matrix.target }}-${{ steps.cache-meta.outputs.version }}
+
+      - name: 保存软件包下载缓存
+        if: success() && env.FEED_READY != 'false' && steps.dl-cache.outputs.cache-hit != 'true' && steps.cache-meta.outputs.dl_cacheable == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache/dl
+          key: >-
+            yunwrt-dl-v1-${{ matrix.target }}-${{ steps.cache-meta.outputs.version }}-${{ steps.cache-meta.outputs.feed_fingerprint }}-${{
+            hashFiles('profiles/**', 'targets/*.env', 'overlay/packages/**', 'overlay/files/etc/apk/**') }}
 
       - name: 产物
         if: env.FEED_READY != 'false'

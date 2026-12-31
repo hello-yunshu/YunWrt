@@ -4,3 +4,4 @@ build-log/*.json
 *.rej
 *.orig
 .DS_Store
+.cache/

@@ -52,3 +52,27 @@ self_feed_urls() {
 		esac
 	done <"${template}"
 }
+
+# 从当前 target 的第一条自有 feed 地址推导线上 source-lock.json 地址。
+# 与 build.sh 的 check_feed_ready 保持同一口径：
+#   https://host/yun-openwrt-packages/<版本>/<arch>/packages.adb
+#   -> https://host/yun-openwrt-packages/source-lock.json
+feed_source_lock_url() {
+	local feed
+	feed="$(self_feed_urls | head -1)" || return 1
+	[ -n "${feed}" ] || return 1
+	printf '%s\n' "$(printf '%s' "${feed}" | sed -E 's#/[^/]+/[^/]+/packages\.adb$##')/source-lock.json"
+}
+
+# 对 source-lock.json 与随镜像发布的 apk 公钥做指纹。缓存键与构建脚本共用
+# 这一个函数，保证 cache-meta.sh 与 build.sh 算出的值一致。
+compute_feed_fingerprint_from_file() {
+	local lock_file="$1" out
+	if command -v sha256sum >/dev/null 2>&1; then
+		out="$({ cat "${lock_file}"; cat "${ROOT_DIR}"/overlay/keys/*.rsa.pub 2>/dev/null || true; } | sha256sum | awk '{print $1}')"
+	else
+		out="$({ cat "${lock_file}"; cat "${ROOT_DIR}"/overlay/keys/*.rsa.pub 2>/dev/null || true; } | shasum -a 256 | awk '{print $1}')"
+	fi
+	[ -n "${out}" ] || return 1
+	printf '%s\n' "${out}"
+}

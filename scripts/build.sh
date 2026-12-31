@@ -10,12 +10,21 @@ IB_LOG="$(mktemp -t yunwrt-ib-XXXXXX)"
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
+# 跨运行复用的下载缓存（均放在 .cache/ 下，不进 build/，assemble.sh 不会清掉）：
+#   ${CACHE_DIR}/imagebuilder/  官方 ImageBuilder 原始 .tar.zst
+#   ${CACHE_DIR}/dl/            ImageBuilder 的 dl/ 包下载目录，按目标/版本/架构子目录隔离
+CACHE_DIR="${YUNWRT_CACHE_DIR:-${ROOT_DIR}/.cache}"
+IB_CACHE_DIR="${CACHE_DIR}/imagebuilder"
+DL_CACHE_ROOT="${CACHE_DIR}/dl"
+
 # 多 target 入口：--target <id> 或环境变量 YUNWRT_TARGET，默认 x86_64。
 CLI_TARGET=""
 CLI_CHECK_FEED=0
+CLI_PRINT_VERSION=0
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--check-feed) CLI_CHECK_FEED=1; shift ;;
+	--print-version) CLI_PRINT_VERSION=1; shift ;;
 	--target) [ "$#" -ge 2 ] || die "--target 需要 target id"; CLI_TARGET="$2"; shift 2 ;;
 	--target=*) CLI_TARGET="${1#*=}"; shift ;;
 	*) die "未知参数：$1" ;;
@@ -24,6 +33,26 @@ done
 # shellcheck disable=SC1091
 source "${ROOT_DIR}/scripts/target-env.sh"
 load_target_env "${CLI_TARGET:-${YUNWRT_TARGET:-x86_64}}" || exit 1
+
+# 解析 profiles/series 对应的最新 OpenWrt release（如 25.12 -> 25.12.7）。
+resolve_latest_release_version() {
+	local series_re="$1"
+	curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 15 \
+		"https://downloads.openwrt.org/releases/" |
+		grep -oE 'href="[0-9]+\.[0-9]+\.[0-9]+/"' | sed 's/href="//; s|/"||' |
+		grep -E "^${series_re}\.[0-9]+$" | sort -V | tail -1
+}
+
+if [ "${CLI_PRINT_VERSION}" -eq 1 ]; then
+	series="$(cat "${ROOT_DIR}/profiles/series")"
+	[[ "${series}" =~ ^[0-9]+\.[0-9]+$ ]] || die "profiles/series 内容无效：${series}"
+	VERSION_UP="$(resolve_latest_release_version "${series//./\.}")" || true
+	[ -n "${VERSION_UP}" ] || die "无法解析 ${series} 系列的最新 release"
+	printf '%s\n' "${VERSION_UP}"
+	exit 0
+fi
+
+FEED_LOCK_FINGERPRINT=""
 LOG_JSON="${ROOT_DIR}/build-log/${TS}-${SHA:0:7}-${YUNWRT_TARGET_ID}.json"
 
 # 当前 target 的自有 feed 地址：按 SELF_FEED_VERSIONS 过滤并替换架构段，
@@ -228,6 +257,8 @@ PY
 		attempt=$((attempt + 1))
 		sleep "${interval}"
 	done
+	FEED_LOCK_FINGERPRINT="$(compute_feed_fingerprint_from_file "${lock_file}")" ||
+		die "无法计算 feed source-lock 指纹：${url}"
 	echo "    feed 已带 mosdns / luci-app-mosdns 以及同源 CFI / Mark（${url}${expected:+，buildId=${expected}}）"
 }
 
@@ -261,25 +292,65 @@ check_feed_ready
 
 # 构建期的仓库顺序独立于写入 rootfs 的 apk 配置。
 prepare_imagebuilder() {
-	local work ib_name tarball feed
-	VERSION_UP="$(curl -fsSL --retry 3 "https://downloads.openwrt.org/releases/" |
-		grep -oE 'href="[0-9]+\.[0-9]+\.[0-9]+/"' | sed 's/href="//; s|/"||' |
-		grep -E "^${series//./\\.}\.[0-9]+$" | sort -V | tail -1)"
+	local work ib_name tarball extract_dir dl_cache marker feed
+	# CI 会把 cache-meta 解析出的版本传进来，保证缓存键与本次实际构建版本一致。
+	if [ -n "${YUNWRT_VERSION_UP:-}" ]; then
+		VERSION_UP="${YUNWRT_VERSION_UP}"
+	else
+		VERSION_UP="$(resolve_latest_release_version "${series//./\\.}")" || true
+	fi
 	[ -n "${VERSION_UP}" ] || die "无法解析 ${series} 系列的最新 release"
 
 	work="${ROOT_DIR}/build/build_${YUNWRT_TARGET_ID//-/_}"
 	ib_name="openwrt-imagebuilder-${VERSION_UP}-${SDK_PREFIX}.Linux-x86_64"
 	ib_dir="${work}/${ib_name}"
+	# 只缓存原始压缩包，不缓存解压后会被改写 .config / repositories / Makefile / GRUB
+	# 且带 bin/ 产物的目录树，避免重复补丁或旧镜像混入产物。
 	if [ ! -d "${ib_dir}" ]; then
-		mkdir -p "${work}"
-		tarball="${work}/${ib_name}.tar.zst"
-		curl -fsSL --retry 3 --retry-delay 2 -o "${tarball}" \
-			"https://downloads.openwrt.org/releases/${VERSION_UP}/targets/${OPENWRT_TARGET}/${OPENWRT_SUBTARGET}/${ib_name}.tar.zst" ||
-			die "ImageBuilder 下载失败：${VERSION_UP}"
-		tar --zstd -xf "${tarball}" -C "${work}" || die "ImageBuilder 解包失败"
-		rm -f "${tarball}"
+		mkdir -p "${work}" "${IB_CACHE_DIR}"
+		tarball="${IB_CACHE_DIR}/${ib_name}.tar.zst"
+		if [ ! -s "${tarball}" ]; then
+			echo "    imagebuilder: 缓存未命中，下载 ${ib_name}.tar.zst"
+			tmp_tarball="${tarball}.download.$$"
+			rm -f "${tmp_tarball}"
+			if ! curl -fSL --http1.1 --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 15 \
+				-o "${tmp_tarball}" \
+				"https://downloads.openwrt.org/releases/${VERSION_UP}/targets/${OPENWRT_TARGET}/${OPENWRT_SUBTARGET}/${ib_name}.tar.zst"; then
+				rm -f "${tmp_tarball}"
+				die "ImageBuilder 下载失败：${VERSION_UP}"
+			fi
+			mv -f "${tmp_tarball}" "${tarball}"
+		else
+			echo "    imagebuilder: 命中缓存 ${ib_name}.tar.zst"
+		fi
+		extract_dir="${work}/.extract-${ib_name}"
+		rm -rf "${extract_dir}"
+		mkdir -p "${extract_dir}"
+		if ! tar --zstd -xf "${tarball}" -C "${extract_dir}"; then
+			rm -rf "${extract_dir}"
+			rm -f "${tarball}"
+			die "ImageBuilder 解包失败：${VERSION_UP}（已删除损坏的缓存压缩包，重跑会重新下载）"
+		fi
+		[ -d "${extract_dir}/${ib_name}" ] || { rm -rf "${extract_dir}"; die "ImageBuilder 解包产物不完整：${ib_name}"; }
+		mv "${extract_dir}/${ib_name}" "${ib_dir}"
+		rm -rf "${extract_dir}"
 	fi
 	[ -f "${ib_dir}/repositories" ] || die "预置失败：${ib_dir}/repositories 不存在"
+
+	# 只把 ImageBuilder 的 dl/（apk 包下载缓存）接到跨运行缓存目录；bin/、build_dir/、
+	# .config、repositories 等一律每次从干净压缩包重建。
+	# .feed-fingerprint 记录这份 dl 对应的 source-lock+公钥指纹；feed 更新后旧缓存
+	# 直接清空，避免同版本号不同内容的包被复用。
+	dl_cache="${DL_CACHE_ROOT}/${SDK_PREFIX}-${VERSION_UP}-${PACKAGE_ARCH}"
+	mkdir -p "${dl_cache}"
+	marker="${dl_cache}/.feed-fingerprint"
+	if [ -f "${marker}" ] && [ "$(cat "${marker}")" != "${FEED_LOCK_FINGERPRINT}" ]; then
+		echo "    package-cache: feed 指纹变化，清空旧下载缓存"
+		find "${dl_cache}" -mindepth 1 -maxdepth 1 ! -name '.feed-fingerprint' -exec rm -rf -- {} +
+	fi
+	printf '%s\n' "${FEED_LOCK_FINGERPRINT}" > "${marker}"
+	rm -rf "${ib_dir}/dl"
+	ln -s "${dl_cache}" "${ib_dir}/dl"
 
 	# 分区几何必须与设备逐项一致（D11）：IB 默认 p1=16 MiB / p2=104 MiB，
 	# 布局不同会让 platform_check_image 判定「layout changed」→ get_image_dd 整盘写，
